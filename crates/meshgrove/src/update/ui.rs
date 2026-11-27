@@ -221,7 +221,11 @@ impl Updater {
             Opened,
         }
         // After a failure only the browser helps; after Windows' "no" the installer may run again.
-        let can_install = one_click && matches!(self.job, None | Some(Job::Declined));
+        // A package manager or a build of the source says what stood in the way (a lock, changes
+        // of the user's own), which the user can clear: their button stays.
+        let retry = matches!(kind, InstallKind::Deb(_) | InstallKind::Rpm(_) | InstallKind::Source);
+        let can_install = one_click && matches!(self.job, None | Some(Job::Declined))
+            || one_click && retry && matches!(self.job, Some(Job::Failed(_)));
         let phase = match &self.job {
             None => Phase::Offer(None),
             Some(Job::Failed(e)) => Phase::Offer(Some(e.clone())),
@@ -282,12 +286,11 @@ impl Updater {
                     say(ui, &hint(kind, one_click));
                     if let Some(command) = &command {
                         ui.add_space(t.space_4);
-                        ui.horizontal(|ui| {
-                            ui.code(command);
-                            if sc::button(ui, t!("update.copy"), sc::Button::Small).clicked() {
-                                ui.ctx().copy_text(command.clone());
-                            }
-                        });
+                        // A long command (a deep source folder) wraps instead of widening the window.
+                        ui.add(egui::Label::new(egui::RichText::new(command).code()).wrap());
+                        if sc::button(ui, t!("update.copy"), sc::Button::Small).clicked() {
+                            ui.ctx().copy_text(command.clone());
+                        }
                     }
                     if !notes.is_empty() {
                         ui.add_space(t.space_12);
