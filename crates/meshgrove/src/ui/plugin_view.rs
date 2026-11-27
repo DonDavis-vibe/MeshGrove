@@ -69,20 +69,67 @@ pub fn show(
     state: &mut PanelUiState,
     meshes: &mut dyn FnMut(&mut Ui, MeshViewArgs),
 ) -> Vec<Event> {
-    let mut draw = Draw { state, meshes, events: Vec::new(), units: display_units() };
+    let mut draw = Draw { state, meshes, events: Vec::new(), units: display_units(), labels: 0.0, field: None };
     sc::scope(ui, |ui| {
         // The kit's forms cut their texts short; a panel's texts wrap, as they did.
         ui.style_mut().wrap_mode = None;
+        draw.labels = part_labels(ui, &view.root);
         draw.node(ui, &view.root);
     });
     draw.events
 }
+
+/// Space between a form's labels and its values.
+const FORM_GAP: f32 = 12.0;
+/// A form's fields are one width, at most this wide.
+const FIELD_MAX: f32 = 260.0;
+/// The label column takes at most this share of a form's width; longer labels wrap.
+const LABEL_SHARE: f32 = 0.4;
+/// Inputs that share a form's field width in a row get at least this much each; with less they
+/// keep their own widths and the row wraps.
+const SHARE_MIN: f32 = 44.0;
 
 struct Draw<'a> {
     state: &'a mut PanelUiState,
     meshes: &'a mut dyn FnMut(&mut Ui, MeshViewArgs),
     events: Vec<Event>,
     units: DisplayUnits,
+    /// The label column of the forms in the part being drawn: its longest form label.
+    labels: f32,
+    /// The width a field takes while a form's value is drawn; `None` outside forms, where
+    /// fields keep their own widths.
+    field: Option<f32>,
+}
+
+/// A form label's width as it is drawn.
+fn label_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x)
+}
+
+/// The longest label of all forms in one part of a panel (a split's part is a part of its own),
+/// hidden tabs included, so switching tabs moves no field.
+fn part_labels(ui: &Ui, node: &Node) -> f32 {
+    let all = |children: &[Node]| children.iter().map(|c| part_labels(ui, c)).fold(0.0, f32::max);
+    match node {
+        Node::Form { rows, .. } => rows.iter().map(|r| label_width(ui, &r.label)).fold(0.0, f32::max),
+        Node::Column { children } | Node::Row { children } | Node::Scroll { children, .. } => all(children),
+        Node::Group { children, .. } => all(children),
+        Node::Tabs { tabs, .. } => tabs.iter().map(|tab| all(&tab.children)).fold(0.0, f32::max),
+        _ => 0.0,
+    }
+}
+
+/// An input that takes a form's field width.
+fn is_field(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::TextInput { multiline: false, .. }
+            | Node::NumberInput { .. }
+            | Node::Select { .. }
+            | Node::Slider { .. }
+            | Node::Radio { .. }
+    )
 }
 
 /// Nodes holding others (they keep a scope of their own in a row, for stable ids).
@@ -185,12 +232,14 @@ fn checkbox(ui: &mut Ui, label: &str, on: &mut bool, enabled: bool) -> egui::Res
     }
 }
 
-/// One of a few as the kit's joined buttons; as single buttons that wrap where they are too
-/// wide for one line. The one the user picked, when it is another one.
-fn one_of(ui: &mut Ui, labels: &[&str], current: usize) -> Option<usize> {
+/// One of a few as the kit's joined buttons, `field` wide in a form; as single buttons that
+/// wrap where they are too wide for one line. The one the user picked, when it is another one.
+fn one_of(ui: &mut Ui, labels: &[&str], current: usize, field: Option<f32>) -> Option<usize> {
     let t = Tokens::get();
     let widest = labels.iter().map(|label| sc::ContentWidth::name(ui, label)).fold(0.0, f32::max);
-    let width = (widest + t.space_16) * labels.len() as f32;
+    let needed = (widest + t.space_16) * labels.len() as f32;
+    // In a form the segments share its field width equally, when the widest label fits one.
+    let width = field.filter(|w| *w >= needed).unwrap_or(needed);
     if width <= ui.available_width() {
         let mut index = current.min(labels.len().saturating_sub(1));
         let config = sc::Segments { compact: true, ..Default::default() };
@@ -217,6 +266,53 @@ fn one_of(ui: &mut Ui, labels: &[&str], current: usize) -> Option<usize> {
     picked
 }
 
+/// A number `width` wide in a form, its value at the left as in a text field: egui centres a
+/// number in its button, so the field's frame is drawn here across the whole width and the
+/// number sits in it without a frame of its own. A click on the rest of the field starts typing,
+/// as a click on the number does.
+fn number_in_field(ui: &mut Ui, drag: egui::DragValue<'_>, width: f32, enabled: bool) -> egui::Response {
+    let height = Tokens::get().control_height;
+    let (rect, back) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let frame = ui.painter().add(egui::Shape::Noop);
+    let look = ui.visuals().widgets.clone();
+    let mut inner = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+    let widgets = &mut inner.visuals_mut().widgets;
+    for w in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+        w.bg_fill = Color32::TRANSPARENT;
+        w.weak_bg_fill = Color32::TRANSPARENT;
+        w.bg_stroke = egui::Stroke::NONE;
+        w.expansion = 0.0;
+    }
+    // While it is typed in, the number's text field takes the whole field (it lines its text up
+    // at the left of its layout); otherwise the number is as wide as its text.
+    let editing = ui.memory(|m| m.has_focus(inner.next_auto_id()));
+    let r = inner.add_enabled(enabled, drag.min_size(vec2(if editing { width } else { 0.0 }, height)));
+    if enabled && back.clicked() {
+        ui.memory_mut(|m| m.request_focus(r.id));
+    }
+    let state = if !enabled {
+        &look.noninteractive
+    } else if r.has_focus() || r.dragged() {
+        &look.active
+    } else if r.hovered() || back.hovered() {
+        &look.hovered
+    } else {
+        &look.inactive
+    };
+    let shape = egui::epaint::RectShape::new(
+        rect,
+        state.corner_radius,
+        state.weak_bg_fill,
+        state.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().set(frame, shape);
+    if enabled && back.hovered() && !r.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    r
+}
+
 /// The kit's thin bar of something under way ([`settings_kit::progress`]).
 pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>) {
     settings_kit::progress(ui, fraction);
@@ -230,11 +326,45 @@ impl Draw<'_> {
     }
 
     fn node(&mut self, ui: &mut Ui, node: &Node) {
+        // A form's field width reaches its value's own inputs, through rows and columns; what
+        // lies in a group, a table or a form of its own keeps its widths.
+        let keeps_field = matches!(node, Node::Column { .. } | Node::Row { .. } | Node::Radio { .. });
+        let outer = if is_container(node) && !keeps_field { self.field.take() } else { self.field };
+        self.draw_node(ui, node);
+        self.field = outer;
+    }
+
+    fn draw_node(&mut self, ui: &mut Ui, node: &Node) {
         match node {
             Node::Column { children } => {
                 ui.vertical(|ui| self.children(ui, children));
             }
+            Node::Row { children }
+                if self.field.is_some_and(|width| self.row_shares(ui, children, width).is_some()) =>
+            {
+                let width = self.field.unwrap_or(FIELD_MAX);
+                let share = self.row_shares(ui, children, width).unwrap_or(width);
+                // The inputs of a form's row share its field width, so a size in three fields
+                // ends where the fields above it end; texts between them keep their widths.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = Tokens::get().space_4;
+                    for (i, child) in children.iter().enumerate() {
+                        self.field = is_field(child).then_some(share);
+                        // Ids as in a row that wraps: a field keeps its focus if the row does.
+                        if is_container(child) {
+                            ui.push_id(i, |ui| self.node(ui, child));
+                        } else {
+                            self.node(ui, child);
+                        }
+                    }
+                });
+            }
             Node::Row { children } => {
+                // A row that does not share a form's field width wraps. Its one input (a select
+                // beside a checkbox) still is as wide as the form's fields; several keep their
+                // own widths.
+                let single = self.field.filter(|_| children.iter().filter(|c| is_field(c)).count() == 1);
+                self.field = None;
                 ui.horizontal_wrapped(|ui| {
                     // A button too wide for the rest of the line goes to the next one whole. Only
                     // what lies in the row itself wraps: plain widgets go in without a scope of
@@ -242,6 +372,7 @@ impl Draw<'_> {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     ui.spacing_mut().item_spacing.x = Tokens::get().space_6;
                     for (i, child) in children.iter().enumerate() {
+                        self.field = if is_field(child) { single } else { None };
                         if is_container(child) {
                             ui.push_id(i, |ui| self.node(ui, child));
                         } else {
@@ -343,7 +474,7 @@ impl Draw<'_> {
                     format: slider_format(*min, *max, *step),
                     ..Default::default()
                 };
-                let width = ui.available_width().clamp(120.0, 260.0);
+                let width = self.field.unwrap_or_else(|| ui.available_width().clamp(120.0, 260.0));
                 let r = settings_kit::fixed_width(ui, width, |ui| {
                     ui.add_enabled_ui(*enabled, |ui| sc::slider(ui, &mut v, *min..=*max, look)).inner
                 });
@@ -361,7 +492,7 @@ impl Draw<'_> {
                 let current = self.pending_str(id).unwrap_or_else(|| selected.clone());
                 let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
                 let at = options.iter().position(|o| o.value == current).unwrap_or(usize::MAX);
-                if let Some(o) = one_of(ui, &labels, at).and_then(|i| options.get(i)) {
+                if let Some(o) = one_of(ui, &labels, at, self.field).and_then(|i| options.get(i)) {
                     self.state.pending.insert(id.clone(), json!(o.value));
                     self.events.push(changed(id, json!(o.value)));
                 }
@@ -405,6 +536,61 @@ impl Draw<'_> {
         }
     }
 
+    /// The width each input of a form's row gets when its inputs share the field `width`: what
+    /// the texts between them ("×", "mm") leave, in equal parts. `None` for a row that holds
+    /// anything else (a checkbox or a button goes to the next line whole when it does not fit,
+    /// and must not squeeze a field instead), without inputs, or when a share would be too
+    /// narrow to read.
+    fn row_shares(&self, ui: &Ui, children: &[Node], width: f32) -> Option<f32> {
+        let t = Tokens::get();
+        let small = |s: &str| {
+            let font = egui::FontId::proportional(t.font_small);
+            ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font, Color32::WHITE).size().x)
+        };
+        let mut inputs = 0usize;
+        let mut rest = 0.0;
+        // The widest number as it is shown: a share narrower than that would make it grow.
+        let mut widest = 0.0f32;
+        for child in children {
+            match child {
+                Node::NumberInput { value, unit, decimals, .. } => {
+                    inputs += 1;
+                    widest = widest.max(self.number_width(ui, *value, *unit, *decimals));
+                }
+                c if is_field(c) => inputs += 1,
+                Node::Label { text, style } => {
+                    rest += if *style == TextStyle::Small { small(text) } else { label_width(ui, text) };
+                }
+                _ => return None,
+            }
+        }
+        if inputs == 0 {
+            return None;
+        }
+        let gaps = t.space_4 * (children.len() - 1) as f32;
+        let share = ((width - rest - gaps) / inputs as f32).floor();
+        (share >= SHARE_MIN.max(widest)).then_some(share)
+    }
+
+    /// How wide a number field is when it fits its text: the value with its unit, and the
+    /// field's padding.
+    fn number_width(&self, ui: &Ui, value: f64, unit: Unit, decimals: Option<u8>) -> f32 {
+        let imperial = unit == Unit::Mm && self.units == DisplayUnits::Imperial;
+        let shown = if imperial { value / 25.4 } else { value };
+        let decimals = usize::from(decimals.unwrap_or(1)) + if imperial { 2 } else { 0 };
+        let suffix = match unit {
+            Unit::Mm if imperial => " in",
+            Unit::Mm => " mm",
+            Unit::Degrees => "°",
+            Unit::Percent => " %",
+            Unit::None => "",
+        };
+        let text = format!("{shown:.decimals$}{suffix}");
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let width = ui.fonts_mut(|f| f.layout_no_wrap(text, font, Color32::WHITE).size().x);
+        width + 2.0 * ui.spacing().button_padding.x + 2.0
+    }
+
     fn pending_f64(&self, id: &str) -> Option<f64> {
         self.state.pending.get(id).and_then(Value::as_f64)
     }
@@ -428,7 +614,7 @@ impl Draw<'_> {
     fn tabs(&mut self, ui: &mut Ui, id: &str, selected: usize, tabs: &[Tab]) {
         let current = self.state.pending.get(id).and_then(Value::as_u64).map_or(selected, |v| v as usize);
         let labels: Vec<&str> = tabs.iter().map(|tab| tab.label.as_str()).collect();
-        if let Some(i) = one_of(ui, &labels, current) {
+        if let Some(i) = one_of(ui, &labels, current, None) {
             self.state.pending.insert(id.to_owned(), json!(i));
             self.events.push(changed(id, json!(i)));
         }
@@ -478,6 +664,8 @@ impl Draw<'_> {
             ui.painter().vline(handle.center().x, handle.y_range(), stroke);
         }
         for (i, (part, node)) in [(first_rect, first), (second_rect, second)].into_iter().enumerate() {
+            // Each part lines up its own forms.
+            let labels = std::mem::replace(&mut self.labels, part_labels(ui, node));
             let mut child =
                 ui.new_child(UiBuilder::new().id_salt(("part", i)).max_rect(part).layout(Layout::top_down(Align::Min)));
             child.set_clip_rect(part.intersect(ui.clip_rect()));
@@ -493,6 +681,7 @@ impl Draw<'_> {
                     ui.set_max_width(part.width());
                     self.node(ui, node)
                 });
+            self.labels = labels;
         }
         ui.advance_cursor_after_rect(rect);
     }
@@ -570,11 +759,15 @@ impl Draw<'_> {
     fn text_input(&mut self, ui: &mut Ui, id: &str, value: &str, hint: Option<&str>, multiline: bool, enabled: bool) {
         let mut text = self.pending_str(id).unwrap_or_else(|| value.to_owned());
         let hint = hint.unwrap_or_default();
+        let form_width = self.field;
         let mut field = |ui: &mut Ui| {
             if multiline {
                 // The kit has one line fields; several lines are egui's in the same fill.
                 let edit = egui::TextEdit::multiline(&mut text).hint_text(hint).desired_width(f32::INFINITY);
                 ui.add(edit.background_color(Tokens::get().input_fill()))
+            } else if let Some(width) = form_width {
+                // In a form: the field width, as its other fields.
+                settings_kit::fixed_width(ui, width, |ui| sc::text_field_reserving(ui, &mut text, hint, 0.0).1)
             } else {
                 sc::text_field_reserving(ui, &mut text, hint, 0.0).1
             }
@@ -627,7 +820,11 @@ impl Draw<'_> {
         }
         let decimals = decimals.map(usize::from).map(|d| if scale != 1.0 { d + 2 } else { d });
         drag = drag.max_decimals_opt(decimals);
-        let r = ui.add_enabled(enabled, drag);
+        let r = match self.field {
+            // In a form: the field width, as its other fields.
+            Some(width) => number_in_field(ui, drag, width, enabled),
+            None => ui.add_enabled(enabled, drag),
+        };
         // Escape drops the text, but egui takes it a frame later all the same (the field has
         // lost its focus again then, without the key): that change is not the user's.
         if self.state.escaped.as_deref() == Some(id) {
@@ -645,8 +842,9 @@ impl Draw<'_> {
     fn select(&mut self, ui: &mut Ui, id: &str, options: &[Choice], selected: &str, enabled: bool) {
         let current = self.pending_str(id).unwrap_or_else(|| selected.to_owned());
         let label = options.iter().find(|o| o.value == current).map_or(current.as_str(), |o| o.label.as_str());
-        // No wider than the row: long choices are cut short (the list shows them whole).
-        let width = ui.available_width().clamp(80.0, 240.0);
+        // A form's field width, else no wider than the row: long choices are cut short (the
+        // list shows them whole).
+        let width = self.field.unwrap_or_else(|| ui.available_width().clamp(80.0, 240.0));
         settings_kit::fixed_width(ui, width, |ui| {
             // One line, as in the kit's forms: a long choice is cut short, not wrapped.
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -664,16 +862,14 @@ impl Draw<'_> {
     }
 
     fn form(&mut self, ui: &mut Ui, id: &str, rows: &[FormRow], submit: Option<&str>) {
-        // The values get what the longest label leaves of the width, and wrap in it: a long
-        // checkbox label must not push the form (and what follows it) out of its part.
-        const GAP: f32 = 12.0;
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let color = ui.visuals().text_color();
-        let labels = rows
-            .iter()
-            .map(|r| ui.fonts_mut(|f| f.layout_no_wrap(r.label.clone(), font.clone(), color).size().x))
-            .fold(0.0, f32::max);
-        let values = ui.available_width() - labels - GAP;
+        // All forms of a part share the label column of their longest label, so their fields
+        // start at one x; a label longer than a share of the width wraps instead of squeezing
+        // the values. The values get what the labels leave, and wrap in it: a long checkbox
+        // label must not push the form (and what follows it) out of its part.
+        let own = rows.iter().map(|r| label_width(ui, &r.label)).fold(0.0, f32::max);
+        let available = ui.available_width();
+        let labels = self.labels.max(own).min(available * LABEL_SHARE).ceil();
+        let values = available - labels - FORM_GAP;
         if values < 100.0 {
             // Too narrow beside each other: each label above its input.
             for (i, row) in rows.iter().enumerate() {
@@ -683,7 +879,7 @@ impl Draw<'_> {
                 ui.add_space(4.0);
             }
         } else {
-            self.form_grid(ui, id, rows, values);
+            self.form_rows(ui, id, rows, labels, values);
         }
         if let Some(label) = submit
             && action_button(ui, "submit", label, true, false).clicked()
@@ -693,18 +889,36 @@ impl Draw<'_> {
         }
     }
 
-    fn form_grid(&mut self, ui: &mut Ui, id: &str, rows: &[FormRow], values: f32) {
-        const GAP: f32 = 12.0;
+    /// The rows of a form: the label in a column `labels` wide, centred on the first line of its
+    /// value, and the value in the `values` that are left. Fields in it are one width
+    /// ([`Self::field`]): no wider than [`FIELD_MAX`], so a text, a number, a choice and a
+    /// dropdown end at one x.
+    fn form_rows(&mut self, ui: &mut Ui, id: &str, rows: &[FormRow], labels: f32, values: f32) {
         let t = Tokens::get();
-        egui::Grid::new(("form", id)).num_columns(2).spacing([GAP, t.form_gap_y]).show(ui, |ui| {
+        let field = values.min(FIELD_MAX);
+        ui.push_id(("form", id), |ui| {
+            ui.spacing_mut().item_spacing.y = t.form_gap_y;
             for (i, row) in rows.iter().enumerate() {
-                ui.label(RichText::new(row.label.as_str()).color(t.form_ink));
                 ui.push_id(i, |ui| {
-                    ui.set_max_width(values);
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                    self.node(ui, &row.node);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = FORM_GAP;
+                        // No height for an empty label: a hint under a field stays close to it.
+                        let height = if row.label.is_empty() { 0.0 } else { t.control_height };
+                        ui.allocate_ui_with_layout(vec2(labels, height), Layout::left_to_right(Align::Center), |ui| {
+                            ui.set_min_size(vec2(labels, height));
+                            ui.set_max_width(labels);
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            ui.label(RichText::new(row.label.as_str()).color(t.form_ink));
+                        });
+                        ui.allocate_ui_with_layout(vec2(values, 0.0), Layout::top_down(Align::Min), |ui| {
+                            ui.set_max_width(values);
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            let outer = self.field.replace(field);
+                            self.node(ui, &row.node);
+                            self.field = outer;
+                        });
+                    });
                 });
-                ui.end_row();
             }
         });
     }
@@ -742,11 +956,19 @@ impl Draw<'_> {
             .cell_layout(Layout::left_to_right(Align::Center))
             .max_scroll_height(max_height.unwrap_or(f32::INFINITY));
         // Columns without a width of the plugin's can be dragged wider at their right edge, so
-        // a value cut short can be read whole (or on hover); the last one takes what is left.
+        // a value cut short can be read whole (or on hover). The table fills its width: the last
+        // column takes what is left, or, when the plugin gave the last one a width, the first
+        // column without one does.
+        let last = columns.len().saturating_sub(1);
+        let fills = if columns.last().is_some_and(|c| c.width.is_none()) {
+            Some(last)
+        } else {
+            columns.iter().position(|c| c.width.is_none())
+        };
         for (i, c) in columns.iter().enumerate() {
             table = table.column(match c.width {
                 Some(w) => egui_extras::Column::exact(w),
-                None if i + 1 == columns.len() => egui_extras::Column::remainder(),
+                None if Some(i) == fills => egui_extras::Column::remainder().at_least(40.0).resizable(i != last),
                 None => egui_extras::Column::auto().at_least(40.0).resizable(true),
             });
         }
@@ -891,6 +1113,152 @@ mod tests {
             shapes = frame(input, &mut events);
         }
         (events, shapes)
+    }
+
+    /// The rectangles of what can be clicked or dragged after `view` settled in a headless egui
+    /// `width` points wide, top to bottom and left to right.
+    fn controls(view: &View, width: f32) -> Vec<Rect> {
+        let ctx = egui::Context::default();
+        let mut state = PanelUiState::default();
+        for frame in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))),
+                time: Some(f64::from(frame) * 0.05),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                show(ui, view, &mut state, &mut |ui: &mut Ui, args: MeshViewArgs| {
+                    ui.allocate_exact_size(vec2(ui.available_width(), args.height), Sense::hover());
+                });
+            });
+            output.textures_delta.clear();
+        }
+        let height = Tokens::get().control_height;
+        let mut rects: Vec<Rect> = ctx.viewport(|v| {
+            v.prev_pass
+                .widgets
+                .layers()
+                .flat_map(|(_, widgets)| widgets.iter())
+                .filter(|w| w.sense.senses_click() || w.sense.senses_drag())
+                // Fields and buttons, not the panel's scroll areas or the form's rows.
+                .filter(|w| (w.rect.height() - height).abs() < 2.0 && w.rect.width() > 4.0)
+                .map(|w| w.rect)
+                .collect()
+        });
+        rects.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
+        // A widget may register more than one rectangle (a field and its inner text): keep one
+        // per place, the outermost.
+        rects.dedup_by(|a, b| {
+            let same = (a.min - b.min).length() < 0.5;
+            if same {
+                b.max = b.max.max(a.max);
+            }
+            same
+        });
+        rects
+    }
+
+    fn view(root: serde_json::Value) -> View {
+        serde_json::from_value(serde_json::json!({"v": 1, "root": root})).unwrap()
+    }
+
+    fn number(id: &str, value: f64) -> serde_json::Value {
+        serde_json::json!({"type": "number_input", "id": id, "value": value, "unit": "mm", "decimals": 1})
+    }
+
+    fn select(id: &str, label: &str) -> serde_json::Value {
+        serde_json::json!({"type": "select", "id": id, "selected": "a", "options": [{"value": "a", "label": label}]})
+    }
+
+    /// Two forms one after the other, as Bingrove's Project tab is built: one with long labels,
+    /// one with short ones. Every field starts at one x, single fields end at one x, and the
+    /// three fields of a size share that width.
+    #[test]
+    fn the_forms_of_a_part_line_up() {
+        let root = serde_json::json!({"type": "scroll", "children": [
+            {"type": "form", "id": "drawer", "rows": [
+                {"label": "Kind", "node": select("kind", "Drawer insert")},
+                {"label": "Name", "node": {"type": "text_input", "id": "name", "value": "Test"}},
+                {"label": "Edge zone from", "node": number("edge", 10.0)},
+                {"label": "Inside", "node": {"type": "row", "children": [
+                    number("w", 259.0), {"type": "label", "text": "×"}, number("d", 302.8),
+                    {"type": "label", "text": "×"}, number("h", 100.0)]}}]},
+            {"type": "label", "text": "Plate", "style": "strong"},
+            {"type": "form", "id": "plate", "rows": [
+                {"label": "Plate", "node": select("floor", "open frame")},
+                {"label": "Type", "node": {"type": "radio", "id": "t", "selected": "a", "options": [
+                    {"value": "a", "label": "Frame"}, {"value": "b", "label": "Floor"}, {"value": "c", "label": "Magnets"}]}}]}]});
+        let rects = controls(&view(root), 700.0);
+        // Kind, Name, Edge zone, the three sizes, Plate, then the radio's segments.
+        assert!(rects.len() >= 8, "{rects:#?}");
+        let (kind, name, edge, w, d, h, plate) = (rects[0], rects[1], rects[2], rects[3], rects[4], rects[5], rects[6]);
+        let radio = rects[7..].iter().fold(rects[7], |a, b| a.union(*b));
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+        for (what, r) in [("name", name), ("edge", edge), ("width", w), ("plate", plate), ("radio", radio)] {
+            assert!(near(r.min.x, kind.min.x), "{what} starts at {} instead of {}", r.min.x, kind.min.x);
+        }
+        for (what, r) in [("name", name), ("edge", edge), ("plate", plate), ("radio", radio)] {
+            assert!(near(r.max.x, kind.max.x), "{what} ends at {} instead of {}", r.max.x, kind.max.x);
+        }
+        assert!(near(kind.width(), FIELD_MAX), "a field is {} wide", kind.width());
+        // The sizes: three equal fields on one line, the last one ending where the others end.
+        assert!(near(w.width(), d.width()) && near(d.width(), h.width()), "{w:?} {d:?} {h:?}");
+        assert!(h.max.x <= kind.max.x + 1.0 && h.max.x > kind.max.x - 8.0, "{h:?} vs {kind:?}");
+        assert!(near(w.min.y, d.min.y) && near(d.min.y, h.min.y), "the sizes are on one line");
+    }
+
+    /// A part of its own lines up its own forms; outside a form, fields keep their own widths.
+    #[test]
+    fn a_split_part_has_its_own_label_column_and_loose_fields_keep_their_width() {
+        let long = serde_json::json!({"type": "form", "id": "a", "rows": [
+            {"label": "A rather long label here", "node": number("a", 1.0)}]});
+        let short = serde_json::json!({"type": "form", "id": "b", "rows": [{"label": "B", "node": number("b", 2.0)}]});
+        let root = serde_json::json!({"type": "split", "ratio": 0.5,
+            "first": {"type": "scroll", "children": [long]},
+            "second": {"type": "scroll", "children": [short, number("loose", 3.0)]}});
+        let rects = controls(&view(root), 1000.0);
+        assert_eq!(rects.len(), 3, "{rects:#?}");
+        let (a, b, loose) = (rects[0], rects[1], rects[2]);
+        // The second part's field follows its own short label, not the first part's long one.
+        assert!(b.min.x - 500.0 < a.min.x, "{a:?} {b:?}");
+        assert!(loose.width() < FIELD_MAX - 50.0, "a number outside a form keeps its own width: {loose:?}");
+    }
+
+    /// A split dragged narrow: each field stays within its part, none runs out of it.
+    #[test]
+    fn a_narrow_part_keeps_every_field_inside_it() {
+        for width in [120.0, 180.0, 260.0, 340.0] {
+            let root = serde_json::json!({"type": "scroll", "children": [{"type": "form", "id": "f", "rows": [
+                {"label": "Kind", "node": select("k", "Drawer insert (a long one)")},
+                {"label": "Name", "node": {"type": "text_input", "id": "n", "value": "Test"}},
+                {"label": "Inside", "node": {"type": "row", "children": [
+                    number("w", 259.0), {"type": "label", "text": "×"}, number("d", 302.8)]}},
+                {"label": "Type", "node": {"type": "radio", "id": "t", "selected": "a", "options": [
+                    {"value": "a", "label": "Frame"}, {"value": "b", "label": "Floor"}]}}]}]});
+            let rects = controls(&view(root), width);
+            assert!(!rects.is_empty());
+            for r in &rects {
+                assert!(r.max.x <= width + 1.0, "at {width}: {r:?} runs out of the part");
+            }
+        }
+    }
+
+    /// A very long label wraps in the label column instead of pushing every field aside, and a
+    /// row with too many inputs for one field width keeps them at their own widths.
+    #[test]
+    fn long_labels_wrap_and_crowded_rows_keep_their_widths() {
+        let root = serde_json::json!({"type": "scroll", "children": [{"type": "form", "id": "f", "rows": [
+            {"label": "Count across × deep (0 = as many as fit, the more the merrier)", "node": number("n", 1.0)},
+            {"label": "Short", "node": number("s", 1.0)},
+            {"label": "Many", "node": {"type": "row", "children": [
+                number("a", 1.0), number("b", 2.0), number("c", 3.0), number("d", 4.0), number("e", 5.0), number("f", 6.0)]}}]}]});
+        let width = 500.0;
+        let rects = controls(&view(root), width);
+        let first = rects[0];
+        assert!(first.min.x <= width * LABEL_SHARE + FORM_GAP + 10.0, "the label column is capped: {first:?}");
+        assert!(rects.len() >= 8, "{rects:#?}");
+        // The six small fields stay readable: none is squeezed below the share minimum.
+        assert!(rects[2..].iter().all(|r| r.width() >= 30.0), "{rects:#?}");
     }
 
     fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
@@ -1192,6 +1560,24 @@ mod tests {
         assert!(hold.height() > 20.0, "the label wraps: {hold:?}");
         let gap = next.top() - hold.bottom();
         assert!(gap < 24.0, "no blank line between the rows: {gap} ({hold:?}, {next:?})");
+    }
+
+    /// A table whose last column has a width of the plugin's (Bingrove's "Bed") still fills the
+    /// width: its first column without a width takes what is left.
+    #[test]
+    fn a_table_with_a_fixed_last_column_fills_its_width() {
+        let width = 600.0;
+        let root = serde_json::json!({"type": "table", "id": "parts",
+            "columns": [{"title": "Part"}, {"title": "mm"}, {"title": "Qty", "width": 36.0, "numeric": true},
+                        {"title": "Bed", "width": 52.0}],
+            "rows": [{"id": "0", "cells": ["baseplate_1A", "212×173×4.7", "1", "fits"]}]});
+        let (_, shapes) = drive(&view(root), width, |_| Vec::new());
+        let drawn = texts(&shapes);
+        let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("{text}: {drawn:?}")).1;
+        // The fixed columns stand at the right edge, the part's name has the room.
+        // (What is left on the right is the scroll bar's room.)
+        assert!(at("Bed").left() > width - 52.0 - 40.0, "Bed at {:?}", at("Bed"));
+        assert!(at("mm").left() > width / 3.0, "the first column takes what is left: mm at {:?}", at("mm"));
     }
 
     /// The parts table of a panel like Bingrove's: below a 3D view in the second part of a split.

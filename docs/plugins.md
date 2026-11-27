@@ -531,6 +531,24 @@ plugin's values count: it may correct or refuse them.
 | `canvas` | `Canvas {change}` when `interactive`, see below |
 | anything newer | shown as a placeholder |
 
+**Forms line up** (from 0.15.0):
+
+- **One label column per part.** All forms in one part of a panel (the whole panel, or one part
+  of a `split`) share a label column as wide as their longest label, so their fields start at
+  one x. A form may be split into several, with headings between them, and still line up.
+  Labels of hidden tabs count too, so switching tabs moves no field.
+- **Long labels wrap.** The column takes at most 40 % of the width; a longer label wraps in it.
+  Keep labels short and put explanations into a row of their own: a row with an empty label
+  and a `small` label as its node sits right under the field above it.
+- **One field width.** In a form, text inputs (one line), number inputs, selects, sliders and
+  radios are one width, at most 260 px, so they end at one x. Checkboxes, buttons and labels keep
+  their own widths. Outside a form, fields keep their own widths as before.
+- **Rows of inputs share it.** A `row` in a form that holds only inputs and labels (`259.0`,
+  `×`, `302.8`, `×`, `100.0`) splits the field width among its inputs, so the row ends where the
+  fields above it end. A row with a checkbox or a button, or with inputs too many to fit, keeps
+  the widths of its children and wraps.
+- **Radios fill the field width** with equal segments, when the widest label fits a segment.
+
 **Signs in labels.** Meshgrove draws text with the fonts it brings (Ubuntu, Noto Emoji, egui's
 icon font and Hack), plus the system's UI font. A sign none of them has shows as an empty box on
 the systems that lack it: Windows' Segoe UI has no ✧ (U+2727), ✓ (U+2713), ✕ (U+2715) or
