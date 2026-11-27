@@ -525,7 +525,7 @@ plugin's values count: it may correct or refuse them.
 | `slider` | like `number_input` |
 | `checkbox`, `select`, `radio`, `color` (`#rrggbb[aa]`) | `Changed` at once |
 | `form` (rows of label + node; optional `submit` button) | the rows' own events; `Submit {values}` with every input by id |
-| `table` (columns: title, width, numeric; rows: id + cells; selected; max_height) | `TableSelect {row}`; clicking the selected row again sends `row: null`. Columns without a `width` can be dragged wider by the user; a cell cut short shows its whole text on hover |
+| `table` (columns: title, width, numeric; rows: id + cells; selected; max_height) | `TableSelect {row}`; clicking the selected row again sends `row: null`. The table fills its width: the last column takes what is left, or, when it has a `width`, the first column without one (from 0.15.0). The other columns without a `width` can be dragged wider by the user; a cell cut short shows its whole text on hover |
 | `mesh_view` (key, revision, height, `bed: [x, y]`, `frame: [min, max]`, `paint`, `overlay`) | — the bed is drawn under the model, centred; the frame is the space the model is meant to fit (a drawer, a shelf), drawn in blue round it and kept in the picture; the view's *Frame* button hides it (from 0.9.0; older versions ignore it). With `paint` (from 0.9.0): `MeshStroke` and `MeshPick`, see [Painting on a 3D view](#painting-on-a-3d-view) |
 | `grid_editor` | `Grid {change}`, see below |
 | `canvas` | `Canvas {change}` when `interactive`, see below |
@@ -540,13 +540,16 @@ plugin's values count: it may correct or refuse them.
 - **Long labels wrap.** The column takes at most 40 % of the width; a longer label wraps in it.
   Keep labels short and put explanations into a row of their own: a row with an empty label
   and a `small` label as its node sits right under the field above it.
-- **One field width.** In a form, text inputs (one line), number inputs, selects, sliders and
-  radios are one width, at most 260 px, so they end at one x. Checkboxes, buttons and labels keep
-  their own widths. Outside a form, fields keep their own widths as before.
+- **Fields fill the form.** In a form, text inputs (one line), number inputs, selects, sliders
+  and radios take the whole width the labels leave, so they end at one x and use the room
+  there is. Buttons and labels keep their own widths. Outside a form, fields keep their own
+  widths as before.
+- **Checkboxes one per line.** In a form's row each checkbox starts a line of its own, under
+  the field or the checkbox before it.
 - **Rows of inputs share it.** A `row` in a form that holds only inputs and labels (`259.0`,
   `×`, `302.8`, `×`, `100.0`) splits the field width among its inputs, so the row ends where the
   fields above it end. A row with a checkbox or a button, or with inputs too many to fit, keeps
-  the widths of its children and wraps.
+  the widths of its children and wraps (its one select still fills the field).
 - **Radios fill the field width** with equal segments, when the widest label fits a segment.
 
 **Signs in labels.** Meshgrove draws text with the fonts it brings (Ubuntu, Noto Emoji, egui's
