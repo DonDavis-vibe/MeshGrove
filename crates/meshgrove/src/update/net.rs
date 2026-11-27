@@ -4,8 +4,9 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -32,7 +33,7 @@ impl std::fmt::Display for FetchError {
     }
 }
 
-/// How far a download is, and the way to stop it; shared with the window that shows it.
+/// How far an update is, and the way to stop it; shared with the window that shows it.
 #[derive(Default)]
 pub struct Progress {
     pub done: AtomicU64,
@@ -42,12 +43,47 @@ pub struct Progress {
     /// The download is done and the Windows installer started: Meshgrove waits until it runs
     /// (Windows may first ask for administrator rights).
     pub installer: AtomicBool,
+    /// What the update does now ([`Stage`]).
+    stage: AtomicU8,
+    /// The line a build of the source wrote last ("Compiling wgpu v30.0.0").
+    pub step: Mutex<String>,
+    /// When the build of the source started.
+    pub started: Mutex<Option<Instant>>,
+    /// The build installs: too late to stop it.
+    pub installing: AtomicBool,
+}
+
+/// What an update does now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Stage {
+    /// Downloading and checking the package.
+    Download = 0,
+    /// The system's package manager installs it (PackageKit).
+    PackageManager = 1,
+    /// `packaging/install.sh` builds and installs the source.
+    Build = 2,
 }
 
 impl Progress {
     pub fn fraction(&self) -> f32 {
         let total = self.total.load(Ordering::Relaxed);
         if total == 0 { 0.0 } else { self.done.load(Ordering::Relaxed) as f32 / total as f32 }
+    }
+
+    pub fn stage(&self) -> Stage {
+        match self.stage.load(Ordering::Relaxed) {
+            1 => Stage::PackageManager,
+            2 => Stage::Build,
+            _ => Stage::Download,
+        }
+    }
+
+    /// A new stage starts: its progress is not known yet.
+    pub fn enter(&self, stage: Stage) {
+        self.done.store(0, Ordering::Relaxed);
+        self.total.store(0, Ordering::Relaxed);
+        self.stage.store(stage as u8, Ordering::Relaxed);
     }
 }
 

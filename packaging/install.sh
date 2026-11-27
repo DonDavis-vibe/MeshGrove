@@ -60,6 +60,8 @@ else
     cargo build --release -p meshgrove-mcp
     SOURCE=target/release
 fi
+# Meshgrove's "Rebuild" may stop the build until this line, not after it.
+echo "==> Installing into $BIN"
 rm -f "${LEGACY[@]}"
 for program in "${PROGRAMS[@]}"; do
     install -Dm755 "$SOURCE/$program" "$BIN/$program"

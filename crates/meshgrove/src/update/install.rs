@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use super::kind::InstallKind;
 use super::net::{Net, Progress};
 use super::release::{Release, SUMS, expected_sha256};
+use super::{packagekit, source};
 
 /// What happens once the new version is in place.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,8 +32,22 @@ pub enum Outcome {
 /// The program files of the Windows ZIP that can take the place of their namesakes.
 const PORTABLE_EXE: &str = "meshgrove.exe";
 
-/// Downloads, verifies and puts in place the package `kind` needs from `release`.
-pub fn run(net: &Net, release: &Release, kind: &InstallKind, progress: &Progress) -> Result<Outcome, String> {
+/// Downloads, verifies and puts in place the package `kind` needs from `release`. `program` is
+/// this program's path as it was at start, for the restart (a package manager or a build of the
+/// source replaces the file it runs from).
+pub fn run(
+    net: &Net,
+    release: &Release,
+    kind: &InstallKind,
+    program: Option<&Path>,
+    progress: &Progress,
+) -> Result<Outcome, String> {
+    let restart = || program.map(|p| Outcome::Restart(p.to_owned())).ok_or("this program's path is not known");
+    if let InstallKind::Source = kind {
+        let dir = source::folder().ok_or("the source folder this program was built from is gone")?;
+        source::rebuild(&dir, &release.version, progress)?;
+        return Ok(restart()?);
+    }
     let name = kind.asset_name(&release.version).ok_or("no package fits this installation")?;
     let asset = release.asset(&name).ok_or_else(|| format!("{name} is missing from the release"))?;
     let sums = release.asset(SUMS).ok_or_else(|| format!("the release has no {SUMS}"))?;
@@ -79,6 +94,17 @@ pub fn run(net: &Net, release: &Release, kind: &InstallKind, progress: &Progress
             Command::new("open").arg(&dmg).spawn().map_err(|e| format!("open {}: {e}", dmg.display()))?;
             Ok(Outcome::Opened)
         }
+        InstallKind::Deb(_) | InstallKind::Rpm(_) => {
+            // PackageKit reads the file as root when it installs: in a folder of the user's own,
+            // under the package's name, and left alone until it is done.
+            let package = private_dir()?.join(&name);
+            let _ = fs::remove_file(&package);
+            fetch(&package)?;
+            let installed = packagekit::install(&package, mime_types(kind), progress);
+            let _ = fs::remove_file(&package);
+            installed?;
+            Ok(restart()?)
+        }
         _ => Err("Meshgrove cannot update this installation itself".to_owned()),
     }
 }
@@ -88,6 +114,28 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);
     path.with_file_name(name)
+}
+
+/// The file types PackageKit names the packages of `kind` by.
+fn mime_types(kind: &InstallKind) -> &'static [&'static str] {
+    match kind {
+        InstallKind::Deb(_) => &["application/vnd.debian.binary-package", "application/x-deb"],
+        InstallKind::Rpm(_) => &["application/x-rpm", "application/x-redhat-package-manager"],
+        _ => &[],
+    }
+}
+
+/// `meshgrove/update` in the user's cache folder, readable for the user alone: where a package
+/// waits for the package manager, and the log of a build of the source.
+pub(super) fn private_dir() -> Result<PathBuf, String> {
+    let dir = dirs::cache_dir().ok_or("no cache folder")?.join("meshgrove").join("update");
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    Ok(dir)
 }
 
 /// A fresh file in the temporary folder's `meshgrove-update`.
@@ -321,8 +369,13 @@ mod tests {
         let package = b"new program".to_vec();
         let sums = format!("{}  Meshgrove-9.0.0-x86_64.AppImage\n", sha(&package));
         let (url, _) = serve(vec![(200, vec![], sums.clone().into_bytes()), (200, vec![], package.clone())]);
-        let outcome =
-            run(&Net::new(true), &release(&url, &package), &InstallKind::AppImage(app.clone()), &Progress::default());
+        let outcome = run(
+            &Net::new(true),
+            &release(&url, &package),
+            &InstallKind::AppImage(app.clone()),
+            None,
+            &Progress::default(),
+        );
         assert_eq!(outcome, Ok(Outcome::Restart(app.clone())));
         // The same path, with the new program, the old permissions, and nothing else changed:
         // the name still says 0.12.0, so every launcher pointing at it keeps working.
@@ -343,8 +396,13 @@ mod tests {
         let package = b"tampered".to_vec();
         let sums = format!("{}  Meshgrove-9.0.0-x86_64.AppImage\n", "0".repeat(64));
         let (url, _) = serve(vec![(200, vec![], sums.clone().into_bytes()), (200, vec![], package.clone())]);
-        let outcome =
-            run(&Net::new(true), &release(&url, &package), &InstallKind::AppImage(app.clone()), &Progress::default());
+        let outcome = run(
+            &Net::new(true),
+            &release(&url, &package),
+            &InstallKind::AppImage(app.clone()),
+            None,
+            &Progress::default(),
+        );
         assert!(outcome.unwrap_err().contains("checksum"));
         assert_eq!(fs::read(&app).unwrap(), b"old program");
         assert_eq!(files(dir.path()), ["Meshgrove.AppImage"]);
@@ -357,7 +415,7 @@ mod tests {
         fs::write(&app, b"old").unwrap();
         let mut r = release("http://127.0.0.1:1", b"x");
         r.assets.retain(|a| a.name != SUMS);
-        let outcome = run(&Net::new(true), &r, &InstallKind::AppImage(app.clone()), &Progress::default());
+        let outcome = run(&Net::new(true), &r, &InstallKind::AppImage(app.clone()), None, &Progress::default());
         assert!(outcome.unwrap_err().contains(SUMS));
         assert_eq!(fs::read(&app).unwrap(), b"old");
     }
