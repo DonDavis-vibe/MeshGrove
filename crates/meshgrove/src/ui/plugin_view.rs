@@ -121,6 +121,9 @@ fn part_labels(ui: &Ui, node: &Node) -> f32 {
     }
 }
 
+/// How wide Meshgrove's own buttons over a 3D view are, as signs, in the top right corner.
+const VIEW_BUTTONS: f32 = 200.0;
+
 /// Whether `node` takes all the room left below it: a split, or a scroll without a height
 /// (also inside a column, a group or a tab).
 fn fills(node: &Node) -> bool {
@@ -708,8 +711,10 @@ impl Draw<'_> {
                 .inner_margin(t.space_4)
         };
         if !tools.is_empty() {
-            // Room on the right for Meshgrove's own buttons.
-            let area = Rect::from_min_size(inner.min, vec2(inner.width() * 0.72, inner.height() * 0.5));
+            // Room on the right for Meshgrove's own buttons (their signs: views, measuring,
+            // frame, wireframe, picture).
+            let area =
+                Rect::from_min_size(inner.min, vec2((inner.width() - VIEW_BUTTONS).max(120.0), inner.height() * 0.5));
             let mut child = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min)));
             let field = self.field.take();
             child.push_id("tools", |ui| {
@@ -1015,8 +1020,16 @@ impl Draw<'_> {
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                             ui.label(RichText::new(row.label.as_str()).color(t.form_ink));
                         });
-                        ui.allocate_ui_with_layout(vec2(values, 0.0), Layout::top_down(Align::Min), |ui| {
+                        // A text as the value of a labelled row stands level with its label,
+                        // as a field would.
+                        let level = height > 0.0 && matches!(row.node, Node::Label { .. });
+                        let layout =
+                            if level { Layout::left_to_right(Align::Center) } else { Layout::top_down(Align::Min) };
+                        ui.allocate_ui_with_layout(vec2(values, height), layout, |ui| {
                             ui.set_max_width(values);
+                            if level {
+                                ui.set_min_height(height);
+                            }
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                             let outer = self.field.replace(field);
                             self.node(ui, &row.node);
@@ -1742,6 +1755,21 @@ mod tests {
         let (_, shapes) =
             drive(&view(serde_json::json!({"type": "column", "children": [scroll]})), 500.0, |_| Vec::new());
         assert!(texts(&shapes).iter().any(|(t, r, ..)| t == "line 30" && r.bottom() > 500.0));
+    }
+
+    /// A text as the value of a labelled form row stands level with its label (a summary).
+    #[test]
+    fn a_text_value_stands_level_with_its_label() {
+        let form = serde_json::json!({"type": "form", "id": "summary", "rows": [
+            {"label": "Model", "node": {"type": "label", "text": "mount.stl"}},
+            {"label": "Where", "node": {"type": "label", "text": "everywhere"}}]});
+        let (_, shapes) = drive(&view(form), 500.0, |_| Vec::new());
+        let drawn = texts(&shapes);
+        let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("{text}")).1;
+        for (label, value) in [("Model", "mount.stl"), ("Where", "everywhere")] {
+            let (l, v) = (at(label).center().y, at(value).center().y);
+            assert!((l - v).abs() < 1.5, "{label} at {l}, {value} at {v}");
+        }
     }
 
     /// A spacer in a row puts what follows it at the right edge: Back and Next on the left,

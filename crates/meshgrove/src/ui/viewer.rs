@@ -831,8 +831,8 @@ impl ModelViewer {
             words.iter().filter(|(shown, _)| *shown).map(|(_, text)| bar_button_width(ui, text) + 4.0).sum();
         // In the top right corner they leave most of the width to a plugin's tools, and stand as
         // far right as they reach.
-        let room = if self.tools_right { bar.width() * 0.4 } else { bar.width() };
-        let short = needed > room;
+        // Beside a plugin's tools only their signs stand (the words are in the tooltips).
+        let short = self.tools_right || needed > bar.width();
         if self.tools_right {
             let signs: f32 = ["🎥 ▾", "📏", "⬜", "🕸", "📷"]
                 .iter()
