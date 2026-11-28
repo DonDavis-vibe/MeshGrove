@@ -141,6 +141,8 @@ pub struct ModelViewer {
     wireframe: bool,
     /// The buttons over the view (standard views, measuring, wireframe, picture).
     tools: bool,
+    /// They stand in the top right corner: a plugin's tools take the top left.
+    tools_right: bool,
     /// The standard view the 3D mouse's second button showed last.
     preset: usize,
     /// Free orbit: also turn about the view axis and over the poles.
@@ -206,6 +208,7 @@ impl ModelViewer {
             preset: 0,
             free_orbit: false,
             tools: true,
+            tools_right: false,
             bed: None,
             frame: None,
             frame_shown: true,
@@ -331,6 +334,32 @@ impl ModelViewer {
     }
 
     /// Shows or hides the wireframe: the edges of the triangles, drawn on the surface.
+    /// Puts the view's buttons in its top right corner (a plugin's tools take the top left).
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub fn set_tools_right(&mut self, right: bool) {
+        self.tools_right = right;
+    }
+
+    /// How the model is looked at (camera and wireframe), to hand to the viewer of a newer
+    /// mesh of the same model.
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub fn look(&self) -> (ViewParams, bool) {
+        (self.view, self.wireframe)
+    }
+
+    /// Looks at the model as `look` says (see [`ModelViewer::look`]).
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub fn set_look(&mut self, (view, wireframe): (ViewParams, bool)) {
+        (self.view, self.wireframe) = (view, wireframe);
+        self.dirty = true;
+    }
+
+    /// Whether a mesh is shown (its camera was set for it).
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub fn has_mesh(&self) -> bool {
+        self.mesh.is_some()
+    }
+
     pub fn toggle_wireframe(&mut self) {
         self.wireframe = !self.wireframe;
         self.dirty = true;
@@ -800,7 +829,20 @@ impl ModelViewer {
         ];
         let needed: f32 =
             words.iter().filter(|(shown, _)| *shown).map(|(_, text)| bar_button_width(ui, text) + 4.0).sum();
-        let short = needed > bar.width();
+        // In the top right corner they leave most of the width to a plugin's tools, and stand as
+        // far right as they reach.
+        let room = if self.tools_right { bar.width() * 0.4 } else { bar.width() };
+        let short = needed > room;
+        if self.tools_right {
+            let signs: f32 = ["🎥 ▾", "📏", "⬜", "🕸", "📷"]
+                .iter()
+                .zip(&words)
+                .filter(|(_, (shown, _))| *shown)
+                .map(|(sign, _)| bar_button_width(ui, sign) + 4.0)
+                .sum();
+            let width = if short { signs } else { needed };
+            ui.add_space((bar.width() - width).max(0.0));
+        }
         let label = |index: usize, sign: &str| if short { sign.to_owned() } else { words[index].1.clone() };
         let views = super::menus::button(ui, &label(0, "🎥 ▾"), |ui| {
             for &(key, az, el) in PRESETS {

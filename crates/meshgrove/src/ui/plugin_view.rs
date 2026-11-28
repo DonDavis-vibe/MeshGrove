@@ -60,6 +60,9 @@ pub struct MeshViewArgs<'a> {
     pub frame: Option<[[f32; 3]; 2]>,
     /// Painting on the model instead of turning it with the left button.
     pub paint: Option<&'a meshgrove_plugin_api::ui::MeshPaint>,
+    /// The plugin brings tools of its own over the view's top-left corner: Meshgrove's buttons
+    /// go to the top right.
+    pub tools_right: bool,
 }
 
 /// Draws `view`; `meshes` draws the panel's 3D views. Returns what the user did.
@@ -375,6 +378,23 @@ impl Draw<'_> {
             Node::Column { children } => {
                 ui.vertical(|ui| self.children(ui, children));
             }
+            Node::Row { children } if children.iter().any(|c| matches!(c, Node::Spacer)) => {
+                // What comes before the spacer from the left, the rest at the right edge.
+                let at = children.iter().position(|c| matches!(c, Node::Spacer)).unwrap_or(children.len());
+                let field = self.field.take();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = Tokens::get().space_6;
+                    for (i, child) in children[..at].iter().enumerate() {
+                        ui.push_id(i, |ui| self.node(ui, child));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        for (i, child) in children.iter().enumerate().skip(at + 1).rev() {
+                            ui.push_id(i, |ui| self.node(ui, child));
+                        }
+                    });
+                });
+                self.field = field;
+            }
             Node::Row { children }
                 if self.field.is_some_and(|width| self.row_shares(ui, children, width).is_some()) =>
             {
@@ -469,6 +489,8 @@ impl Draw<'_> {
             Node::Markdown { text } => {
                 CommonMarkViewer::new().show(ui, &mut self.state.markdown, text);
             }
+            // Only a row gives it a meaning (above); alone it takes no room.
+            Node::Spacer => {}
             Node::Separator => {
                 ui.separator();
             }
@@ -568,9 +590,16 @@ impl Draw<'_> {
                 let changes = super::canvas::show(ui, canvas);
                 self.events.extend(changes.into_iter().map(|change| Event::Canvas { id: canvas.id.clone(), change }));
             }
-            Node::MeshView { id, key, height, bed, frame, paint, .. } => {
+            Node::MeshView { id, key, height, bed, frame, paint, tools, caption, .. } => {
                 let height = height.unwrap_or_else(|| ui.available_height().max(200.0));
-                (self.meshes)(ui, MeshViewArgs { id, key, height, bed: *bed, frame: *frame, paint: paint.as_ref() });
+                let top_left = ui.cursor().min;
+                let tools_right = !tools.is_empty();
+                (self.meshes)(
+                    ui,
+                    MeshViewArgs { id, key, height, bed: *bed, frame: *frame, paint: paint.as_ref(), tools_right },
+                );
+                let rect = Rect::from_min_size(top_left, vec2(ui.available_width().max(ui.min_rect().width()), height));
+                self.over_view(ui, rect, tools, caption.as_deref());
             }
             Node::Unknown => {
                 ui.label(RichText::new(t!("plugins.unknown_widget")).color(Tokens::get().form_dim).italics());
@@ -667,6 +696,40 @@ impl Draw<'_> {
     }
 
     /// Two parts with a border the user can drag; the share is kept by egui for this split.
+    /// A plugin's tools over the top-left corner of its 3D view, and its caption in the
+    /// bottom-left one, on a backing so they read over the model.
+    fn over_view(&mut self, ui: &mut Ui, rect: Rect, tools: &[Node], caption: Option<&str>) {
+        let t = Tokens::get();
+        let inner = rect.shrink(6.0);
+        let backing = |ui: &Ui| {
+            egui::Frame::new()
+                .fill(ui.visuals().panel_fill.gamma_multiply(0.82))
+                .corner_radius(t.radius_md)
+                .inner_margin(t.space_4)
+        };
+        if !tools.is_empty() {
+            // Room on the right for Meshgrove's own buttons.
+            let area = Rect::from_min_size(inner.min, vec2(inner.width() * 0.72, inner.height() * 0.5));
+            let mut child = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min)));
+            let field = self.field.take();
+            child.push_id("tools", |ui| {
+                backing(ui).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = t.space_4;
+                    self.children(ui, tools);
+                });
+            });
+            self.field = field;
+        }
+        if let Some(caption) = caption.filter(|c| !c.is_empty()) {
+            let width = (inner.width() * 0.6).max(120.0);
+            let area = Rect::from_min_max(pos2(inner.min.x, inner.center().y), pos2(inner.min.x + width, inner.max.y));
+            let mut child = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::bottom_up(Align::Min)));
+            backing(&child).show(&mut child, |ui| {
+                ui.add(egui::Label::new(RichText::new(caption).size(t.font_small).color(t.form_dim)).wrap());
+            });
+        }
+    }
+
     fn split(&mut self, ui: &mut Ui, vertical: bool, ratio: f32, first: &Node, second: &Node) {
         const GAP: f32 = 8.0;
         let rect = ui.available_rect_before_wrap();
@@ -1679,6 +1742,42 @@ mod tests {
         let (_, shapes) =
             drive(&view(serde_json::json!({"type": "column", "children": [scroll]})), 500.0, |_| Vec::new());
         assert!(texts(&shapes).iter().any(|(t, r, ..)| t == "line 30" && r.bottom() > 500.0));
+    }
+
+    /// A spacer in a row puts what follows it at the right edge: Back and Next on the left,
+    /// Apply on the right.
+    #[test]
+    fn a_spacer_puts_the_rest_of_a_row_on_the_right() {
+        let row = serde_json::json!({"type": "row", "children": [
+            {"type": "button", "id": "back", "label": "Back"},
+            {"type": "button", "id": "next", "label": "Next"},
+            {"type": "spacer"},
+            {"type": "button", "id": "apply", "label": "Apply", "primary": true}]});
+        let (_, shapes) = drive(&view(row.clone()), 500.0, |_| Vec::new());
+        let drawn = texts(&shapes);
+        let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("{text}")).1;
+        assert!(at("Back").left() < 40.0 && at("Next").left() < at("Apply").left());
+        assert!(at("Apply").right() > 500.0 - 40.0, "at the right edge: {:?}", at("Apply"));
+        assert_eq!(click_on(&view(row), "Apply"), [Event::Click { id: "apply".into() }]);
+    }
+
+    /// A plugin's tools over its 3D view's top-left corner take clicks (not the view), and its
+    /// caption stands in the bottom-left corner.
+    #[test]
+    fn tools_over_a_3d_view_take_clicks() {
+        let page = serde_json::json!({"type": "column", "children": [
+            {"type": "mesh_view", "id": "view", "key": "m", "revision": 1, "height": 400.0,
+             "tools": [{"type": "row", "children": [
+                {"type": "radio", "id": "tool", "options": [{"value": "off", "label": "Turn"}, {"value": "fill", "label": "Mark"}], "selected": "off"},
+                {"type": "button", "id": "undo", "label": "Undo"}]}],
+             "caption": "Click a face"}]});
+        let (_, shapes) = drive(&view(page.clone()), 600.0, |_| Vec::new());
+        let drawn = texts(&shapes);
+        let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("{text}: {drawn:?}")).1;
+        assert!(at("Turn").top() < 40.0 && at("Turn").left() < 40.0, "top left: {:?}", at("Turn"));
+        assert!(at("Click a face").bottom() > 400.0 - 40.0 && at("Click a face").left() < 40.0);
+        assert_eq!(click_on(&view(page.clone()), "Undo"), [Event::Click { id: "undo".into() }]);
+        assert_eq!(click_on(&view(page), "Mark"), [Event::Changed { id: "tool".into(), value: "fill".into() }]);
     }
 
     /// The parts table of a panel like Bingrove's: below a 3D view in the second part of a split.

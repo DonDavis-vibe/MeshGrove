@@ -518,6 +518,7 @@ plugin's values count: it may correct or refuse them.
 | `column`, `row`, `group` (title, collapsible), `scroll` (max_height), `split` (vertical, ratio; the user can drag the border) | — |
 | `tabs` | `Changed {value: index}` when another tab is picked |
 | `label` (style: body, heading, strong, small, weak, mono), `markdown`, `separator`, `notice` (info, success, warn, error), `progress` (`fraction`; none = busy) | — |
+| `spacer` (from 0.15.0) | — in a `row`, what follows it stands at the row's right edge (an "Apply" that ends a line of Back and Next); older versions show a placeholder |
 | `image` (base64 PNG/JPEG, `width`: at most that wide, `alt`: shown on hover) | — ; with an `id` (from 0.9.0) `Click`, like a button. `selected` draws a frame round the one that is chosen: a gallery to pick from. Older versions show the picture and ignore clicks |
 | `button` (primary, enabled) | `Click` |
 | `text_input` | `Changed {value: text}` on Enter or when the field loses focus, not per keystroke |
@@ -526,7 +527,7 @@ plugin's values count: it may correct or refuse them.
 | `checkbox`, `select`, `radio`, `color` (`#rrggbb[aa]`) | `Changed` at once |
 | `form` (rows of label + node; optional `submit` button) | the rows' own events; `Submit {values}` with every input by id |
 | `table` (columns: title, width, numeric; rows: id + cells; selected; max_height) | `TableSelect {row}`; clicking the selected row again sends `row: null`. The table fills its width: the last column takes what is left, or, when it has a `width`, the first column without one (from 0.15.0). The other columns without a `width` can be dragged wider by the user; a cell cut short shows its whole text on hover |
-| `mesh_view` (key, revision, height, `bed: [x, y]`, `frame: [min, max]`, `paint`, `overlay`) | — the bed is drawn under the model, centred; the frame is the space the model is meant to fit (a drawer, a shelf), drawn in blue round it and kept in the picture; the view's *Frame* button hides it (from 0.9.0; older versions ignore it). With `paint` (from 0.9.0): `MeshStroke` and `MeshPick`, see [Painting on a 3D view](#painting-on-a-3d-view) |
+| `mesh_view` (key, revision, height, `bed: [x, y]`, `frame: [min, max]`, `paint`, `overlay`) | — the bed is drawn under the model, centred; the frame is the space the model is meant to fit (a drawer, a shelf), drawn in blue round it and kept in the picture; the view's *Frame* button hides it (from 0.9.0; older versions ignore it). With `paint` (from 0.9.0): `MeshStroke` and `MeshPick`, see [Painting on a 3D view](#painting-on-a-3d-view). With `tools` (from 0.15.0, a list of nodes, one per line) the plugin's own tools stand over the view's top-left corner on a backing, and Meshgrove's buttons move to the top right; `caption` (from 0.15.0) is a line of text in the bottom-left corner, as how the tool in hand works. A new `key` in the same view (a new preview of the model) keeps the camera where the user left it (from 0.15.0) |
 | `grid_editor` | `Grid {change}`, see below |
 | `canvas` | `Canvas {change}` when `interactive`, see below |
 | anything newer | shown as a placeholder |

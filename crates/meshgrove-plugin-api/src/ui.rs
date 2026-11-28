@@ -100,6 +100,9 @@ pub enum Node {
         text: String,
     },
     Separator,
+    /// In a `row`: what follows it stands at the row's right edge (a button that ends a line,
+    /// as "Apply"). From Meshgrove 0.15.0; older ones show a placeholder there.
+    Spacer,
     /// A picture: PNG or JPEG, base64. With an `id` it can be clicked, for a gallery to pick
     /// from.
     Image {
@@ -247,6 +250,15 @@ pub enum Node {
         /// `panel.mesh(overlay.key)` when the overlay's revision changes. From API 0.2.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         overlay: Option<MeshOverlay>,
+        /// The plugin's tools for this view, drawn over its top-left corner (rows of buttons,
+        /// radios, sliders: one node per line); Meshgrove's own buttons move to the top right.
+        /// From Meshgrove 0.15.0; older ones leave them out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tools: Vec<Node>,
+        /// A line of text in the view's bottom-left corner, as how the tool in hand works.
+        /// From Meshgrove 0.15.0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
     },
 
     /// A widget this Meshgrove does not know.
@@ -934,6 +946,7 @@ impl Node {
                 Node::Tabs { tabs, .. } => out.extend(tabs.iter().flat_map(|t| &t.children)),
                 Node::Split { first, second, .. } => out.extend([first.as_ref(), second.as_ref()]),
                 Node::Form { rows, .. } => out.extend(rows.iter().map(|r| &r.node)),
+                Node::MeshView { tools, .. } => out.extend(tools),
                 _ => {}
             }
             i += 1;
@@ -1060,6 +1073,8 @@ mod tests {
                     frame: Some([[0.0, 0.0, 0.0], [84.0, 42.0, 21.0]]),
                     paint: Some(MeshPaint { tool: PaintTool::Triangles, ..MeshPaint::default() }),
                     overlay: Some(MeshOverlay { key: "mask".into(), revision: 2, palette: vec!["#00000000".into()] }),
+                    tools: vec![Node::button("undo", "Undo")],
+                    caption: Some("Click a face".into()),
                 }),
             },
             Node::Canvas(Canvas {

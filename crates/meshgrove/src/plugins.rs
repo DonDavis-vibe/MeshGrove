@@ -120,7 +120,8 @@ enum Output {
         out: PathBuf,
         tmp: PathBuf,
     },
-    View(View),
+    /// Boxed: a view is large, the other outputs small.
+    View(Box<View>),
     Effects(Vec<Effect>),
     Bundle {
         apply: bool,
@@ -140,6 +141,23 @@ enum Output {
         written: bool,
     },
     Failed(String),
+}
+
+/// A new mesh in mesh view `id` (a new preview of the model, under a new `key`) is looked at as
+/// the mesh that view showed before: the camera stays where the user left it. Waits until the
+/// new mesh is in its viewer (which sets its own camera when it arrives).
+pub fn follow_look(meshes: &mut HashMap<String, PanelMesh>, shown: &mut HashMap<String, String>, id: &str, key: &str) {
+    if shown.get(id).is_some_and(|before| before == key) {
+        return;
+    }
+    if !meshes.get(key).is_some_and(|m| m.viewer.has_mesh()) {
+        return;
+    }
+    let look = shown.get(id).and_then(|before| meshes.get(before)).map(|m| m.viewer.look());
+    if let (Some(look), Some(m)) = (look, meshes.get_mut(key)) {
+        m.viewer.set_look(look);
+    }
+    shown.insert(id.to_owned(), key.to_owned());
 }
 
 /// A 3D view of a panel: the viewer and the mesh it shows, swapped in when it arrives.
@@ -175,8 +193,9 @@ impl PanelMesh {
                     let source = MeshSource::Memory { name: name.to_owned(), soup: prepared.soup.clone() };
                     self.centre = prepared.centre;
                     self.viewer.update_mesh(gpu.clone(), source);
+                    // Its colours are the model's grey until an overlay comes: the viewer
+                    // knows that without a list of them.
                     self.viewer.set_picking(Some(prepared.tree.clone()));
-                    self.viewer.set_base_colors(Arc::new(crate::plugin_mesh::plain_colors(prepared.triangles())));
                     self.shown = Some((prepared, gpu));
                 }
             }
@@ -228,6 +247,9 @@ pub struct OpenPanel {
     pub error: Option<String>,
     pub ui: PanelUiState,
     pub meshes: HashMap<String, PanelMesh>,
+    /// For each mesh view (by its id) the mesh it showed last: a new mesh in the same view
+    /// (a new preview) takes over its camera.
+    pub shown_meshes: HashMap<String, String>,
     pub jobs: Vec<RunningJob>,
     job_events: (Sender<JobEvent>, Receiver<JobEvent>),
     /// An event is on its way and the plugin has not rendered since.
@@ -488,6 +510,7 @@ impl PluginHost {
             error: None,
             ui: PanelUiState::default(),
             meshes: HashMap::new(),
+            shown_meshes: HashMap::new(),
             jobs: Vec::new(),
             job_events: unbounded(),
             busy: true,
@@ -626,7 +649,7 @@ impl PluginHost {
                     Output::Opened { out, tmp } => p.folders = Some((out, tmp)),
                     Output::View(view) => {
                         p.ui.new_view();
-                        p.view = Some(view);
+                        p.view = Some(*view);
                         p.busy = false;
                         p.error = None;
                     }
@@ -881,7 +904,7 @@ fn work(
                 _ => None,
             })
             .collect();
-        send(Output::View(view));
+        send(Output::View(Box::new(view)));
         for (key, revision, overlay) in views {
             let changed = shown.revisions.get(&key) != Some(&revision);
             if changed {
@@ -1318,6 +1341,62 @@ mod tests {
         assert_eq!((overlays.len(), meshes), (0, 1));
         drop(inputs);
         worker.join().unwrap();
+    }
+
+    /// A new preview of the model in the same mesh view keeps the camera where the user left
+    /// it (marking a surface makes a new preview each time).
+    #[test]
+    fn a_new_preview_keeps_the_camera() {
+        // On a thread of its own, the meshes going before the device they live on.
+        std::thread::spawn(keeps_the_camera).join().unwrap();
+    }
+
+    fn keeps_the_camera() {
+        let gpu = match meshgrove_render::HeadlessRenderer::new() {
+            Ok(gpu) => gpu,
+            Err(e) if std::env::var_os("MESHGROVE_REQUIRE_GPU").is_none() => return eprintln!("skipped: {e}"),
+            Err(e) => panic!("{e}"),
+        };
+        let (device, queue, _) = gpu.parts();
+        let cube = |size: f32| {
+            let mesh = meshgrove_core::Mesh::cube(size);
+            let positions = mesh.positions.iter().flatten().copied().collect();
+            let indices = mesh.indices.clone().unwrap_or_else(|| (0..mesh.positions.len() as u32).collect());
+            MeshData { positions, indices }
+        };
+        let mut meshes: HashMap<String, PanelMesh> = HashMap::new();
+        let mut shown: HashMap<String, String> = HashMap::new();
+        let worker_gpu = Gpu { device: device.clone(), queue: queue.clone() };
+        let arrive = |meshes: &mut HashMap<String, PanelMesh>, key: &str| {
+            let m = meshes.entry(key.to_owned()).or_insert_with(PanelMesh::new);
+            m.arrived = Some(Some(Arc::new(prepare(&cube(20.0), Some(&worker_gpu)).unwrap())));
+            m.show_arrived(key, device, queue);
+        };
+        arrive(&mut meshes, "p1");
+        follow_look(&mut meshes, &mut shown, "view", "p1");
+        // The user turns the model and switches the wireframe on.
+        let m = meshes.get_mut("p1").unwrap();
+        let (mut turned, _) = m.viewer.look();
+        turned.azimuth_deg += 70.0;
+        turned.zoom *= 2.0;
+        m.viewer.set_look((turned, true));
+        // A click marks a surface: the plugin shows a new preview, under a new key.
+        meshes.insert("p2".into(), PanelMesh::new());
+        follow_look(&mut meshes, &mut shown, "view", "p2");
+        assert_eq!(shown["view"], "p1", "waits until the new mesh is there");
+        arrive(&mut meshes, "p2");
+        follow_look(&mut meshes, &mut shown, "view", "p2");
+        assert_eq!(meshes["p2"].viewer.look(), (turned, true), "looked at as before");
+        assert_eq!(shown["view"], "p2");
+        // Once taken over, the new view is the user's: turning it is not undone.
+        let m = meshes.get_mut("p2").unwrap();
+        let (mut again, _) = m.viewer.look();
+        again.elevation_deg += 10.0;
+        m.viewer.set_look((again, true));
+        follow_look(&mut meshes, &mut shown, "view", "p2");
+        assert_eq!(meshes["p2"].viewer.look().0, again);
+        drop(meshes);
+        drop(gpu);
     }
 
     /// A preview of two million triangles: prepared and uploaded on the worker, so showing it
