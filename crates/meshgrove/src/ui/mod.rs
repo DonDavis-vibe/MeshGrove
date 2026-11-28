@@ -36,6 +36,8 @@ pub mod settings_tiles;
 pub mod sidebar;
 pub mod spacemouse;
 pub mod suggest;
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+pub mod surface_light;
 pub mod tags;
 pub mod tile_overlay;
 pub mod turntable;

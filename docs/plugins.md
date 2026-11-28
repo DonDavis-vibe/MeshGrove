@@ -551,6 +551,10 @@ plugin's values count: it may correct or refuse them.
   fields above it end. A row with a checkbox or a button, or with inputs too many to fit, keeps
   the widths of its children and wraps (its one select still fills the field).
 - **Radios fill the field width** with equal segments, when the widest label fits a segment.
+- **A bar below stays in sight.** A part that takes the room left (a `split`, or a `scroll`
+  without `max_height`, also inside a column, group or tab) leaves room for what follows it in
+  its column. So a `column` of a `split` and a `row` of buttons keeps the buttons at the bottom
+  of the panel, and the pages above scroll.
 
 **Signs in labels.** Meshgrove draws text with the fonts it brings (Ubuntu, Noto Emoji, egui's
 icon font and Hack), plus the system's UI font. A sign none of them has shows as an empty box on
@@ -600,7 +604,8 @@ and show colours over it (`overlay`). Meshgrove 0.8 ignores both and shows the m
  "overlay": {"key": "mask", "revision": 9, "palette": ["#00000000", "#ff8000", "#3ba3ff80"]}}
 ```
 
-**`paint`:** `tool`, `radius_mm` (default 5), `tint` and `erase_tint` (`#rrggbb[aa]`).
+**`paint`:** `tool`, `radius_mm` (default 5), `tint` and `erase_tint` (`#rrggbb[aa]`), and
+`surface_degrees` for `click` (from 0.15.0).
 
 | `tool` | The left button | Sends |
 |---|---|---|
@@ -608,6 +613,15 @@ and show colours over it (`overlay`). Meshgrove 0.8 ignores both and shows the m
 | `triangles` | paints the triangles it passes, each once per stroke | `MeshStroke`, one hit per triangle |
 | `drag` | follows the pointer on the surface, nothing tinted | `MeshStroke`, a hit every few pixels |
 | `click` | a click (a press that does not travel) | `MeshPick {hit, shift}`; `hit` is null beside the model |
+
+**Show what a click would pick** (from 0.15.0): with `surface_degrees` on the `click` tool, the
+smooth surface under the pointer lights up before the click (light blue; with Shift held, the
+blue of taking a mark back). The surface is every triangle reached from the one under the pointer
+over edges whose two faces differ by no more than `surface_degrees`, each step measured from the
+face it comes from, so a round wall is followed all the way round; an edge with one face, or
+with more than two, ends it. Corners count as one point when their coordinates are equal. Pick
+the same way on a `MeshPick` and the user marks exactly what lit up. Meshgrove before 0.15.0
+ignores the field: the click works as before, without the light.
 
 The rules, so a stroke never does what the user did not mean:
 

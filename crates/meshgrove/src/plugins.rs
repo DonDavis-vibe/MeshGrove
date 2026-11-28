@@ -176,6 +176,7 @@ impl PanelMesh {
                     self.centre = prepared.centre;
                     self.viewer.update_mesh(gpu.clone(), source);
                     self.viewer.set_picking(Some(prepared.tree.clone()));
+                    self.viewer.set_base_colors(Arc::new(crate::plugin_mesh::plain_colors(prepared.triangles())));
                     self.shown = Some((prepared, gpu));
                 }
             }
@@ -188,6 +189,7 @@ impl PanelMesh {
             if !written || prepared.gpu.is_none() {
                 gpu.set_triangle_colors(queue, &colors);
             }
+            self.viewer.set_base_colors(colors);
             self.viewer.redraw();
         }
     }

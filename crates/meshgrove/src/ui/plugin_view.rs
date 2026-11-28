@@ -118,6 +118,17 @@ fn part_labels(ui: &Ui, node: &Node) -> f32 {
     }
 }
 
+/// Whether `node` takes all the room left below it: a split, or a scroll without a height
+/// (also inside a column, a group or a tab).
+fn fills(node: &Node) -> bool {
+    match node {
+        Node::Split { .. } | Node::Scroll { max_height: None, .. } => true,
+        Node::Column { children } | Node::Group { children, .. } => children.iter().any(fills),
+        Node::Tabs { tabs, .. } => tabs.iter().any(|tab| tab.children.iter().any(fills)),
+        _ => false,
+    }
+}
+
 /// An input that takes a form's field width.
 fn is_field(node: &Node) -> bool {
     matches!(
@@ -319,7 +330,34 @@ pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>) {
 impl Draw<'_> {
     fn children(&mut self, ui: &mut Ui, children: &[Node]) {
         for (i, child) in children.iter().enumerate() {
-            ui.push_id(i, |ui| self.node(ui, child));
+            let rest = &children[i + 1..];
+            if rest.is_empty() || !fills(child) {
+                ui.push_id(i, |ui| self.node(ui, child));
+                continue;
+            }
+            // A part that takes the room left (a split, a scroll without a height) leaves room
+            // for what follows it in the column: as high as that was in the last frame, so a
+            // bar below a scrolling page stays in sight.
+            let key = ui.scope_id().with(("rest", i));
+            let reserved: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(0.0);
+            let spacing = ui.spacing().item_spacing.y;
+            let size = vec2(ui.available_width(), (ui.available_height() - reserved - spacing).max(0.0));
+            ui.push_id(i, |ui| {
+                ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                    ui.set_min_size(size);
+                    self.node(ui, child);
+                });
+            });
+            let top = ui.cursor().top();
+            for (j, sibling) in rest.iter().enumerate() {
+                ui.push_id(i + 1 + j, |ui| self.node(ui, sibling));
+            }
+            let height = (ui.min_rect().bottom() - top).max(0.0);
+            if (height - reserved).abs() > 0.5 {
+                ui.data_mut(|d| d.insert_temp(key, height));
+                ui.ctx().request_repaint();
+            }
+            return;
         }
     }
 
@@ -1609,6 +1647,38 @@ mod tests {
         // (What is left on the right is the scroll bar's room.)
         assert!(at("Bed").left() > width - 52.0 - 40.0, "Bed at {:?}", at("Bed"));
         assert!(at("mm").left() > width / 3.0, "the first column takes what is left: mm at {:?}", at("mm"));
+    }
+
+    /// A bar below a long scrolling page, or below a split (as Texgrove's "Apply" bar), stays
+    /// in sight at the bottom; the page scrolls above it.
+    #[test]
+    fn a_bar_below_what_fills_the_rest_stays_in_sight() {
+        let lines: Vec<serde_json::Value> =
+            (0..80).map(|i| serde_json::json!({"type": "label", "text": format!("line {i}")})).collect();
+        let bar = serde_json::json!({"type": "row", "children": [
+            {"type": "label", "text": "what you get"}, {"type": "button", "id": "apply", "label": "Apply"}]});
+        let scroll = serde_json::json!({"type": "scroll", "children": lines});
+        let pages = [
+            serde_json::json!({"type": "column", "children": [scroll.clone(), bar.clone()]}),
+            serde_json::json!({"type": "column", "children": [
+                {"type": "split", "ratio": 0.5, "first": {"type": "label", "text": "preview"},
+                 "second": {"type": "tabs", "id": "t", "selected": 0,
+                            "tabs": [{"label": "Texture", "children": [scroll.clone()]}]}},
+                bar.clone()]}),
+        ];
+        for page in pages {
+            let (_, shapes) = drive(&view(page.clone()), 500.0, |_| Vec::new());
+            let drawn = texts(&shapes);
+            let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).map(|d| d.1);
+            let apply = at("Apply").unwrap_or_else(|| panic!("the bar is drawn: {page}"));
+            assert!(apply.bottom() <= 600.0, "in sight: {apply:?}");
+            assert!(apply.top() > 500.0, "at the bottom: {apply:?}");
+            assert!(at("line 0").is_some_and(|r| r.top() < 100.0), "the page starts at the top");
+        }
+        // Without anything after it, a scroll still takes the whole height.
+        let (_, shapes) =
+            drive(&view(serde_json::json!({"type": "column", "children": [scroll]})), 500.0, |_| Vec::new());
+        assert!(texts(&shapes).iter().any(|(t, r, ..)| t == "line 30" && r.bottom() > 500.0));
     }
 
     /// The parts table of a panel like Bingrove's: below a 3D view in the second part of a split.

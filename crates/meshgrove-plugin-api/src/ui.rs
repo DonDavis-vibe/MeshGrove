@@ -281,11 +281,19 @@ pub struct MeshPaint {
     /// The same for erasing; none: the model's own colour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub erase_tint: Option<String>,
+    /// With [`PaintTool::Click`]: the smooth surface under the pointer lights up before the
+    /// click, so the user sees what a click would pick. The surface is every triangle reached
+    /// from the one under the pointer over edges whose two faces differ by no more than this
+    /// many degrees, each step measured from the face it comes from (as a plugin picks a wall
+    /// up to its sharp edges). Edges with one face, or more than two, end it. None: no light
+    /// (and so for Meshgrove before 0.15.0, which does not know the field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_degrees: Option<f32>,
 }
 
 impl Default for MeshPaint {
     fn default() -> MeshPaint {
-        MeshPaint { tool: PaintTool::Brush, radius_mm: five(), tint: None, erase_tint: None }
+        MeshPaint { tool: PaintTool::Brush, radius_mm: five(), tint: None, erase_tint: None, surface_degrees: None }
     }
 }
 
@@ -1118,7 +1126,7 @@ mod tests {
             "paint": {}, "overlay": {"key": "mask", "revision": 4, "palette": ["#00000000", "#ff8000c0"]}}))
         .unwrap();
         let Node::MeshView { paint: Some(paint), overlay: Some(overlay), .. } = &painted else { panic!("{painted:?}") };
-        assert_eq!(*paint, MeshPaint { tool: PaintTool::Brush, radius_mm: 5.0, tint: None, erase_tint: None });
+        assert_eq!(*paint, MeshPaint { tool: PaintTool::Brush, radius_mm: 5.0, ..MeshPaint::default() });
         assert_eq!((overlay.key.as_str(), overlay.revision, overlay.palette.len()), ("mask", 4, 2));
         round_trip(&painted);
         let tool: MeshPaint = serde_json::from_value(json!({"tool": "click", "radius_mm": 2.5})).unwrap();

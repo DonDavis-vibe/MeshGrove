@@ -60,6 +60,9 @@ pub struct PaintMode {
     /// no tint).
     pub tint: Option<[u8; 4]>,
     pub erase_tint: Option<[u8; 4]>,
+    /// The click tool lights up the smooth surface under the pointer, with this edge angle
+    /// ([`super::surface_light`]).
+    pub surface_degrees: Option<f32>,
 }
 
 /// A point on the model, in the mesh's recentred coordinates.
@@ -98,6 +101,26 @@ struct Painting {
     leaving: bool,
 }
 
+/// The surface lit up under the pointer, and what it lies over.
+#[derive(Default)]
+struct Light {
+    /// The triangles lit now (ascending), and the same as a set.
+    lit: Vec<u32>,
+    member: Vec<bool>,
+    /// Shift was held when they were lit (they show the colour of taking a mark back).
+    shift: bool,
+    /// The mesh's colours under the light: the plugin's overlay, or the model's grey.
+    base: Option<Arc<Vec<[u8; 4]>>>,
+    /// The colours were written anew on the GPU (an overlay came): the light is to be laid
+    /// again.
+    stale: bool,
+    /// The triangles across each edge, for the mesh it was worked out for (its soup).
+    neighbours: Option<(Soup, Arc<Vec<[u32; 3]>>)>,
+}
+
+/// A mesh's corners, three per triangle.
+type Soup = Arc<Vec<[f32; 3]>>;
+
 pub struct ModelViewer {
     mesh: Option<Arc<GpuMesh>>,
     source: Option<MeshSource>,
@@ -132,6 +155,7 @@ pub struct ModelViewer {
     painting: Option<Painting>,
     /// The tree to pick on in the soup of a `MeshSource::Memory`.
     picking: Option<Arc<Bvh>>,
+    light: Light,
 }
 
 /// What the 3D mouse did since the last frame, for the viewer that has the focus.
@@ -187,7 +211,17 @@ impl ModelViewer {
             frame_shown: true,
             painting: None,
             picking: None,
+            light: Light::default(),
         }
+    }
+
+    /// The colours the mesh shows now, one per triangle (a plugin's overlay, or its grey): what
+    /// the lit surface goes back to.
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub fn set_base_colors(&mut self, colors: Arc<Vec<[u8; 4]>>) {
+        self.light.base = Some(colors);
+        // Written over the light: it is laid again.
+        self.light.stale = true;
     }
 
     /// Draws again (the mesh's colours changed on the GPU).
@@ -330,6 +364,7 @@ impl ModelViewer {
         self.mesh = Some(mesh);
         self.source = Some(source);
         self.picking = None;
+        self.light = Light { base: None, ..Light::default() };
         self.dirty = true;
         if self.measure.is_some() {
             self.measure = Some(Measure::default());
@@ -351,6 +386,7 @@ impl ModelViewer {
             self.mesh = mesh;
             self.source = source;
             self.picking = None;
+            self.light = Light::default();
             self.reset_view();
             if self.measure.is_some() {
                 self.measure = Some(Measure::default()); // other model: pick again
@@ -413,6 +449,8 @@ impl ModelViewer {
         } else {
             self.handle_input(ui, rect, &response);
         }
+        let shift = ui.input(|i| i.modifiers.shift);
+        self.light_surface(&rs.queue, shift);
         let mut message = self.poll_saving();
         self.poll_triangles();
         let Some(mesh) = self.mesh.clone() else {
@@ -636,6 +674,67 @@ impl ModelViewer {
         let normal = meshgrove_core::mesh::triangle_normal(tri);
         let normal = if normal.dot(dir) > 0.0 { -normal } else { normal };
         Some(SurfaceHit { triangle, point: origin + dir * t, normal })
+    }
+
+    /// Lights up the smooth surface under the pointer while the click tool asks for it, and
+    /// gives what was lit its own colour back (when the pointer moves to another surface,
+    /// leaves the model, or the tool changes).
+    fn light_surface(&mut self, queue: &wgpu::Queue, shift: bool) {
+        let wanted = self.painting.as_ref().and_then(|p| {
+            let degrees = p.mode.surface_degrees.filter(|_| p.mode.tool == Tool::Click && !p.leaving)?;
+            Some((p.hover?.triangle, degrees))
+        });
+        let (Some(mesh), Some(MeshSource::Memory { soup, .. })) = (self.mesh.clone(), &self.source) else { return };
+        let soup = soup.clone();
+        let light = &mut self.light;
+        let same = match wanted {
+            Some((t, _)) => light.member.get(t as usize).copied().unwrap_or(false) && light.shift == shift,
+            None => light.lit.is_empty(),
+        };
+        if same && !light.stale {
+            return;
+        }
+        let triangles = soup.len() / 3;
+        let base_of = |base: &Option<Arc<Vec<[u8; 4]>>>, t: u32| {
+            base.as_ref().and_then(|b| b.get(t as usize).copied()).unwrap_or_else(meshgrove_render::default_model_color)
+        };
+        let new: Vec<u32> = match wanted {
+            Some(_) if same => light.lit.clone(),
+            Some((t, degrees)) => {
+                let fresh = light.neighbours.as_ref().is_none_or(|(of, _)| !Arc::ptr_eq(of, &soup));
+                if fresh {
+                    light.neighbours = Some((soup.clone(), Arc::new(super::surface_light::neighbours(&soup))));
+                }
+                let (_, neighbours) = light.neighbours.as_ref().expect("worked out above");
+                super::surface_light::surface(&soup, neighbours, t, degrees)
+            }
+            None => Vec::new(),
+        };
+        // Back to their own colour: what was lit and is not any more (all of it, when the
+        // colours were written anew, as the light is laid again below).
+        let mut member = vec![false; triangles];
+        for &t in &new {
+            if let Some(m) = member.get_mut(t as usize) {
+                *m = true;
+            }
+        }
+        let back: Vec<u32> =
+            light.lit.iter().copied().filter(|&t| !member.get(t as usize).copied().unwrap_or(false)).collect();
+        for (colour, list) in super::surface_light::by_colour(&back, |t| base_of(&light.base, t)) {
+            mesh.tint_triangles(queue, &list, colour);
+        }
+        // Light blue for a mark; the brush's erasing blue with Shift, which takes one back.
+        let glow = if shift { [0x3B, 0xA3, 0xFF] } else { [0x25, 0xD9, 0xF0] };
+        for (colour, list) in
+            super::surface_light::by_colour(&new, |t| super::surface_light::lit(base_of(&light.base, t), glow, 0.6))
+        {
+            mesh.tint_triangles(queue, &list, colour);
+        }
+        light.lit = new;
+        light.member = member;
+        light.shift = shift;
+        light.stale = false;
+        self.dirty = true;
     }
 
     /// The brush's circle on the surface under the pointer (its radius in mm, so it shrinks
@@ -1150,7 +1249,13 @@ mod tests {
         let worker = std::thread::spawn(move || {
             let ctx = egui::Context::default();
             let mut viewer = ModelViewer::new();
-            let mode = PaintMode { tool: Tool::Brush, radius_mm: 2.0, tint: Some([255, 0, 0, 255]), erase_tint: None };
+            let mode = PaintMode {
+                tool: Tool::Brush,
+                radius_mm: 2.0,
+                tint: Some([255, 0, 0, 255]),
+                erase_tint: None,
+                surface_degrees: None,
+            };
             viewer.set_paint(Some(mode));
             // A cube on the GPU when there is one, so the strokes hit something and get tinted.
             let gpu = meshgrove_render::HeadlessRenderer::new().ok();
@@ -1241,6 +1346,95 @@ mod tests {
         }
         assert_ne!(view.azimuth_deg, orbit_view().azimuth_deg, "the right button turned the model");
         assert_eq!(view.zoom, 1.0, "and the double click left the camera alone");
+    }
+
+    /// The click tool with `surface_degrees`: the side of the cube under the pointer lights up
+    /// (and only it), follows the pointer, and goes back to its colour when the pointer leaves,
+    /// the tool changes or the colours are written anew.
+    #[test]
+    fn the_surface_under_the_pointer_lights_up() {
+        let (done, finished) = bounded(1);
+        let worker = std::thread::spawn(move || {
+            let Ok(gpu) = meshgrove_render::HeadlessRenderer::new() else {
+                let _ = done.send(None);
+                return;
+            };
+            let (device, queue, _) = gpu.parts();
+            let ctx = egui::Context::default();
+            let mut viewer = ModelViewer::new();
+            let click = PaintMode {
+                tool: Tool::Click,
+                radius_mm: 5.0,
+                tint: None,
+                erase_tint: None,
+                surface_degrees: Some(30.0),
+            };
+            viewer.set_paint(Some(click));
+            let soup: Vec<[f32; 3]> =
+                meshgrove_core::Mesh::cube(20.0).to_soup().into_iter().map(|p| p.map(|c| c - 10.0)).collect();
+            let bounds = Aabb { min: Vec3::splat(-10.0), max: Vec3::splat(10.0) };
+            let colors = vec![meshgrove_render::default_model_color(); soup.len()];
+            let mesh = meshgrove_render::upload_soup(device, &soup, bounds, Some(&colors));
+            let tree = Arc::new(Bvh::build(&soup));
+            viewer.update_mesh(Arc::new(mesh), MeshSource::Memory { name: "cube".into(), soup: Arc::new(soup) });
+            viewer.set_picking(Some(tree));
+            let frame = |viewer: &mut ModelViewer, at: Pos2, shift: bool| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 300.0))),
+                    events: vec![
+                        egui::Event::ModifiersChanged(egui::Modifiers { shift, ..Default::default() }),
+                        egui::Event::PointerMoved(at),
+                    ],
+                    ..Default::default()
+                };
+                // Two frames: egui knows what the pointer is over from the frame before.
+                for raw in [raw.clone(), raw] {
+                    let mut output = ctx.run_ui(raw, |ui| {
+                        let (rect, response) = ui.allocate_exact_size(vec2(300.0, 300.0), Sense::click_and_drag());
+                        viewer.paint_input(ui, rect, &response, Some(queue));
+                        viewer.light_surface(queue, shift);
+                    });
+                    output.textures_delta.clear();
+                }
+                let hover = viewer.painting.as_ref().and_then(|p| p.hover).map(|h| h.triangle);
+                (hover, viewer.light.lit.clone(), viewer.light.shift)
+            };
+            // Over the middle, then a bit aside on the same side, then off the model.
+            let mut seen = vec![
+                frame(&mut viewer, pos2(150.0, 150.0), false),
+                frame(&mut viewer, pos2(152.0, 152.0), false),
+                frame(&mut viewer, pos2(150.0, 150.0), true),
+                frame(&mut viewer, pos2(2.0, 2.0), false),
+            ];
+            // Back on it, then the colours come anew (an overlay), then another tool.
+            seen.push(frame(&mut viewer, pos2(150.0, 150.0), false));
+            viewer.set_base_colors(Arc::new(vec![[200, 0, 0, 255]; 12]));
+            let stale = viewer.light.stale;
+            seen.push(frame(&mut viewer, pos2(150.0, 150.0), false));
+            viewer.set_paint(Some(PaintMode { tool: Tool::Brush, surface_degrees: None, ..click }));
+            seen.push(frame(&mut viewer, pos2(150.0, 150.0), false));
+            let _ = done.send(Some((seen, stale, viewer.light.stale)));
+            drop(viewer);
+            drop(gpu);
+        });
+        let result = finished.recv_timeout(std::time::Duration::from_secs(60)).expect("the frames finish");
+        worker.join().unwrap();
+        let Some((seen, stale, after)) = result else {
+            eprintln!("no GPU here: the light is not checked");
+            return;
+        };
+        let (hover, lit, _) = &seen[0];
+        let t = hover.expect("the pointer is over the cube");
+        // The cube's sides are two triangles each, in order.
+        let side = vec![t / 2 * 2, t / 2 * 2 + 1];
+        assert_eq!(*lit, side, "the side under the pointer, and only it");
+        assert_eq!(seen[1].1, side, "the same side a little aside");
+        assert!(seen[2].2 && seen[2].1 == side, "with Shift it shows taking a mark back");
+        assert!(seen[3].0.is_none() && seen[3].1.is_empty(), "off the model nothing is lit");
+        assert_eq!(seen[4].1, side, "back on it");
+        assert!(stale && !after, "new colours: the light is laid again");
+        assert_eq!(seen[5].1, side);
+        assert!(seen[6].1.is_empty(), "the brush lights nothing up");
     }
 
     #[test]

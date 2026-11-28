@@ -113,6 +113,11 @@ pub fn paint_mode(paint: &MeshPaint) -> PaintMode {
         radius_mm: if paint.radius_mm.is_finite() { paint.radius_mm.clamp(0.0, 1e6) } else { 5.0 },
         tint: tinted.then(|| over_model(tint)),
         erase_tint: tinted.then(|| over_model(erase)),
+        // Only the click tool picks a whole surface.
+        surface_degrees: paint
+            .surface_degrees
+            .filter(|d| tool == Tool::Click && d.is_finite())
+            .map(|d| d.clamp(0.0, 180.0)),
     }
 }
 
