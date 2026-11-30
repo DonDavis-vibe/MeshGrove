@@ -266,7 +266,8 @@ fn one_of(ui: &mut Ui, labels: &[&str], current: usize, field: Option<f32>) -> O
     // In a form the segments share its field width equally, when the widest label fits one.
     let width = field.filter(|w| *w >= needed).unwrap_or(needed);
     if width <= ui.available_width() {
-        let mut index = current.min(labels.len().saturating_sub(1));
+        // None chosen (a value that is none of them) shows none chosen.
+        let mut index = current;
         let config = sc::Segments { compact: true, ..Default::default() };
         let size = vec2(width, t.control_height);
         let picked = ui
@@ -1831,6 +1832,33 @@ mod tests {
             let (l, v) = (at(label).center().y, at(value).center().y);
             assert!((l - v).abs() < 1.5, "{label} at {l}, {value} at {v}");
         }
+    }
+
+    /// A row of choices whose value is none of them shows none chosen (a gallery's groups while
+    /// a search looks through all of them), and a click still picks.
+    #[test]
+    fn a_choice_of_none_shows_none_chosen() {
+        let chosen = |selected: &str| {
+            let radio = serde_json::json!({"type": "radio", "id": "group", "selected": selected,
+                "options": [{"value": "a", "label": "Patterns"}, {"value": "b", "label": "Nature"}, {"value": "c", "label": "Yours"}]});
+            let (_, shapes) = drive(&view(radio), 500.0, |_| Vec::new());
+            let fill = Tokens::get().selected_bg;
+            let mut n = 0;
+            fn walk(shape: &egui::Shape, fill: Color32, n: &mut usize) {
+                match shape {
+                    egui::Shape::Rect(r) if r.fill == fill => *n += 1,
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, fill, n)),
+                    _ => {}
+                }
+            }
+            shapes.iter().for_each(|s| walk(&s.shape, fill, &mut n));
+            n
+        };
+        assert_eq!(chosen("b"), 1);
+        assert_eq!(chosen(""), 0, "none chosen, not the last one");
+        let radio = serde_json::json!({"type": "radio", "id": "group", "selected": "",
+            "options": [{"value": "a", "label": "Patterns"}, {"value": "c", "label": "Yours"}]});
+        assert_eq!(click_on(&view(radio), "Yours"), [Event::Changed { id: "group".into(), value: "c".into() }]);
     }
 
     /// A spacer in a row puts what follows it at the right edge: Back and Next on the left,
