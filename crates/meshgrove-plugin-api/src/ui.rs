@@ -269,6 +269,34 @@ pub enum Node {
         /// From Meshgrove 0.15.0.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caption: Option<String>,
+        /// The camera fits the model alone; the frame stays as lines round it, running out of
+        /// the picture where it is much larger (a small box in a large build volume). From
+        /// Meshgrove 0.15.0; older ones keep model and frame in the picture.
+        #[serde(default, skip_serializing_if = "is_false")]
+        fit_model: bool,
+    },
+    /// A small picture of one of the plugin's meshes, as Meshgrove renders models for its
+    /// gallery: when `revision` changes it asks `panel.mesh(key)` anew (a key a
+    /// [`Node::MeshView`] shows too is asked for once). Drawn as a tile like a captioned
+    /// [`Node::Image`]: a box round the picture, `caption` and `detail` under it, clickable with
+    /// an `id`, framed when `selected`. For a list of parts. From Meshgrove 0.15.0; older ones
+    /// show a placeholder.
+    MeshPicture {
+        key: String,
+        revision: u64,
+        /// The picture's width and height in points (96 when not set).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        selected: bool,
+        /// A name under the picture, shortened with … to its width (the whole on hover).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
+        /// A second, smaller line under the name ("160 g · bed 1").
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
 
     /// A widget this Meshgrove does not know.
@@ -986,7 +1014,7 @@ impl Node {
             | Node::MeshView { id, .. } => Some(id),
             Node::GridEditor(g) => Some(&g.id),
             Node::Canvas(c) => Some(&c.id),
-            Node::Image { id, .. } => id.as_deref(),
+            Node::Image { id, .. } | Node::MeshPicture { id, .. } => id.as_deref(),
             _ => None,
         }
     }
@@ -995,6 +1023,41 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// From Meshgrove 0.15.0: pictures of meshes, and a 3D view that fits the model. A view
+    /// without `fit_model` reads as before and writes nothing new.
+    #[test]
+    fn mesh_pictures_and_fitting_the_model_read_as_documented() {
+        let json = serde_json::json!({"type": "mesh_picture", "key": "part:0", "revision": 2, "width": 80.0,
+            "id": "part", "selected": true, "caption": "Box", "detail": "160 g · bed 1"});
+        let node: Node = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(
+            node,
+            Node::MeshPicture {
+                key: "part:0".into(),
+                revision: 2,
+                width: Some(80.0),
+                id: Some("part".into()),
+                selected: true,
+                caption: Some("Box".into()),
+                detail: Some("160 g · bed 1".into()),
+            }
+        );
+        assert_eq!(serde_json::to_value(&node).unwrap(), json);
+        assert_eq!(node.id(), Some("part"));
+        let plain = serde_json::json!({"type": "mesh_picture", "key": "k", "revision": 1});
+        assert_eq!(serde_json::to_value(serde_json::from_value::<Node>(plain.clone()).unwrap()).unwrap(), plain);
+
+        let old = serde_json::json!({"type": "mesh_view", "id": "v", "key": "k", "revision": 1});
+        let view: Node = serde_json::from_value(old.clone()).unwrap();
+        assert!(matches!(view, Node::MeshView { fit_model: false, .. }));
+        assert_eq!(serde_json::to_value(&view).unwrap(), old);
+        let fitted: Node = serde_json::from_value(
+            serde_json::json!({"type": "mesh_view", "id": "v", "key": "k", "revision": 1, "fit_model": true}),
+        )
+        .unwrap();
+        assert!(matches!(fitted, Node::MeshView { fit_model: true, .. }));
+    }
 
     #[test]
     fn a_bundles_outcome_reads_as_documented() {
@@ -1085,6 +1148,7 @@ mod tests {
                     overlay: Some(MeshOverlay { key: "mask".into(), revision: 2, palette: vec!["#00000000".into()] }),
                     tools: vec![Node::button("undo", "Undo")],
                     caption: Some("Click a face".into()),
+                    fit_model: true,
                 }),
             },
             Node::Canvas(Canvas {

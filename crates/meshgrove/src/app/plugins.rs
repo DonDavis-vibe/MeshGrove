@@ -510,6 +510,7 @@ impl App {
             return;
         };
         open.upload_meshes(&rs.device, &rs.queue);
+        open.draw_pictures(ui.ctx().pixels_per_point(), rs, renderer);
         if let Some(e) = open.error.clone() {
             ui.colored_label(ui.visuals().error_fg_color, format!("✖ {e}"));
             if crate::ui::settings_kit::bar_button(ui, &t!("plugins.reopen")).clicked() {
@@ -590,6 +591,7 @@ impl App {
             m.viewer.set_bed(args.bed);
             m.viewer.set_tools_right(args.tools_right);
             m.set_frame(args.frame);
+            m.viewer.set_fit_model(args.fit_model);
             m.viewer.set_paint(args.paint.map(crate::plugin_mesh::paint_mode));
             ui.allocate_ui(size, |ui| {
                 ui.set_min_size(size);

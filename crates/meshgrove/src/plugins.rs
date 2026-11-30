@@ -170,19 +170,22 @@ pub struct PanelMesh {
     shown: Option<(Arc<PreparedMesh>, Arc<meshgrove_render::GpuMesh>)>,
     /// The middle of the mesh in the plugin's coordinates: the viewer shows it recentred there.
     pub centre: glam::Vec3,
+    /// Grows with every new mesh or overlay shown: pictures of it are drawn anew.
+    pub version: u64,
 }
 
 impl PanelMesh {
     fn new() -> PanelMesh {
         let mut viewer = ModelViewer::new();
         viewer.set_tools(true);
-        PanelMesh { viewer, arrived: None, overlay: None, shown: None, centre: glam::Vec3::ZERO }
+        PanelMesh { viewer, arrived: None, overlay: None, shown: None, centre: glam::Vec3::ZERO, version: 0 }
     }
 
     /// Takes in what arrived: a mesh (prepared on the worker, so this is only a swap unless
     /// there was no GPU there) and an overlay's colours. Needs the GPU, so done while drawing.
     fn show_arrived(&mut self, name: &str, device: &wgpu::Device, queue: &wgpu::Queue) {
         if let Some(arrived) = self.arrived.take() {
+            self.version += 1;
             match arrived {
                 None => {
                     self.viewer.set_mesh(None);
@@ -210,7 +213,13 @@ impl PanelMesh {
             }
             self.viewer.set_base_colors(colors);
             self.viewer.redraw();
+            self.version += 1;
         }
+    }
+
+    /// The mesh shown, on the GPU.
+    pub fn gpu(&self) -> Option<&Arc<meshgrove_render::GpuMesh>> {
+        self.shown.as_ref().map(|(_, gpu)| gpu)
     }
 
     /// Shows the space the model is meant to fit, given in the plugin's coordinates.
@@ -221,6 +230,13 @@ impl PanelMesh {
         });
         self.viewer.set_frame(frame);
     }
+}
+
+/// Where a picture of a panel's mesh is rendered, and for which version and size of it.
+#[derive(Default)]
+pub struct MeshPictureTarget {
+    pub target: crate::ui::offscreen::OffscreenView,
+    pub drawn: Option<(u64, u32)>,
 }
 
 pub struct RunningJob {
@@ -250,6 +266,8 @@ pub struct OpenPanel {
     /// For each mesh view (by its id) the mesh it showed last: a new mesh in the same view
     /// (a new preview) takes over its camera.
     pub shown_meshes: HashMap<String, String>,
+    /// The pictures of meshes, by key: rendered once for each version of the mesh and size.
+    pub pictures: HashMap<String, MeshPictureTarget>,
     pub jobs: Vec<RunningJob>,
     job_events: (Sender<JobEvent>, Receiver<JobEvent>),
     /// An event is on its way and the plugin has not rendered since.
@@ -278,6 +296,38 @@ impl OpenPanel {
     /// The panel's `/tmp`.
     pub fn tmp(&self) -> Option<&Path> {
         self.folders.as_ref().map(|(_, tmp)| tmp.as_path())
+    }
+
+    /// Renders the pictures of meshes the view has ([`Node::MeshPicture`]) that are new or
+    /// changed, `ppp` pixels for each point, and hands them to the panel's drawing.
+    pub fn draw_pictures(&mut self, ppp: f32, rs: &egui_wgpu::RenderState, renderer: &meshgrove_render::Renderer) {
+        let Some(view) = &self.view else { return };
+        let mut wanted: HashMap<String, f32> = HashMap::new();
+        for node in view.root.walk() {
+            if let Node::MeshPicture { key, width, .. } = node {
+                let side = width.unwrap_or(crate::ui::plugin_view::MESH_PICTURE).max(8.0);
+                let largest = wanted.entry(key.clone()).or_insert(side);
+                *largest = largest.max(side);
+            }
+        }
+        self.pictures.retain(|key, _| wanted.contains_key(key));
+        self.ui.pictures.clear();
+        for (key, side) in wanted {
+            let Some(gpu) = self.meshes.get(&key).and_then(|m| m.gpu().map(|g| (g.clone(), m.version))) else {
+                continue;
+            };
+            let (mesh, version) = gpu;
+            let pixels = (side * ppp).round().clamp(8.0, 1024.0) as u32;
+            let picture = self.pictures.entry(key.clone()).or_default();
+            let fresh = picture.target.ensure_size(rs, renderer, pixels, pixels);
+            if fresh || picture.drawn != Some((version, pixels)) {
+                picture.target.render(rs, renderer, &mesh, &meshgrove_render::ViewParams::default());
+                picture.drawn = Some((version, pixels));
+            }
+            if let Some(texture) = picture.target.texture() {
+                self.ui.pictures.insert(key, texture);
+            }
+        }
     }
 
     /// Shows the meshes and overlays that arrived (needs the GPU, so done while drawing).
@@ -511,6 +561,7 @@ impl PluginHost {
             ui: PanelUiState::default(),
             meshes: HashMap::new(),
             shown_meshes: HashMap::new(),
+            pictures: HashMap::new(),
             jobs: Vec::new(),
             job_events: unbounded(),
             busy: true,
@@ -861,6 +912,32 @@ struct Shown {
     overlays: HashMap<String, (String, u64, Vec<String>)>,
 }
 
+/// A mesh a panel shows: its key, its revision and the overlay over it (key, revision, palette).
+type Wanted = (String, u64, Option<(String, u64, Vec<String>)>);
+
+/// The meshes `view` shows, each key once: those of its 3D views with their overlays, then
+/// those only pictured ([`Node::MeshPicture`]).
+fn wanted_meshes(view: &View) -> Vec<Wanted> {
+    let nodes = view.root.walk();
+    let mut wanted: Vec<Wanted> = Vec::new();
+    for n in &nodes {
+        if let Node::MeshView { key, revision, overlay, .. } = n
+            && !wanted.iter().any(|(k, ..)| k == key)
+        {
+            let overlay = overlay.as_ref().map(|o| (o.key.clone(), o.revision, o.palette.clone()));
+            wanted.push((key.clone(), *revision, overlay));
+        }
+    }
+    for n in &nodes {
+        if let Node::MeshPicture { key, revision, .. } = n
+            && !wanted.iter().any(|(k, ..)| k == key)
+        {
+            wanted.push((key.clone(), *revision, None));
+        }
+    }
+    wanted
+}
+
 /// A panel's worker: opens it, then turns each event into effects, a new view and the meshes
 /// and overlays whose revision changed. Meshes are prepared (and uploaded, with `gpu`) here,
 /// off the window's thread.
@@ -890,20 +967,7 @@ fn work(
             Ok(view) => view,
             Err(e) => return send(Output::Failed(e.to_string())),
         };
-        type Overlay = Option<(String, u64, Vec<String>)>;
-        let views: Vec<(String, u64, Overlay)> = view
-            .root
-            .walk()
-            .into_iter()
-            .filter_map(|n| match n {
-                Node::MeshView { key, revision, overlay, .. } => Some((
-                    key.clone(),
-                    *revision,
-                    overlay.as_ref().map(|o| (o.key.clone(), o.revision, o.palette.clone())),
-                )),
-                _ => None,
-            })
-            .collect();
+        let views = wanted_meshes(&view);
         send(Output::View(Box::new(view)));
         for (key, revision, overlay) in views {
             let changed = shown.revisions.get(&key) != Some(&revision);
@@ -1295,6 +1359,30 @@ mod tests {
 
         let host = start();
         assert_eq!(host.last_target("hello-box", "box"), Some(chosen), "kept for the panel");
+    }
+
+    /// Pictures of meshes are asked for like 3D views, each key once: a key a view shows keeps
+    /// the view's overlay, a part shown twice is one mesh.
+    #[test]
+    fn pictured_meshes_are_wanted_once_with_the_views_overlay() {
+        let json = serde_json::json!({"v": 1, "root": {"type": "column", "children": [
+            {"type": "mesh_picture", "key": "preview", "revision": 3},
+            {"type": "mesh_view", "id": "v", "key": "preview", "revision": 3,
+             "overlay": {"key": "marks", "revision": 2, "palette": ["#ff0000"]}},
+            {"type": "row", "children": [
+                {"type": "mesh_picture", "key": "part:0", "revision": 1, "caption": "Box"},
+                {"type": "mesh_picture", "key": "part:1", "revision": 4},
+                {"type": "mesh_picture", "key": "part:0", "revision": 1, "width": 200.0}]}]}});
+        let view: View = serde_json::from_value(json).unwrap();
+        let wanted = wanted_meshes(&view);
+        assert_eq!(
+            wanted,
+            [
+                ("preview".into(), 3, Some(("marks".into(), 2, vec!["#ff0000".into()]))),
+                ("part:0".into(), 1, None),
+                ("part:1".into(), 4, None),
+            ]
+        );
     }
 
     /// hello-box's 3D view has an overlay: the worker asks for it with the mesh and again when

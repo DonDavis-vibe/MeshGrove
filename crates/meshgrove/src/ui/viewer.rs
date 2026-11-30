@@ -154,6 +154,8 @@ pub struct ModelViewer {
     frame: Option<Aabb>,
     /// Whether the frame is shown; the toolbar's switch, kept while the plugin sends new meshes.
     frame_shown: bool,
+    /// The camera fits the model alone; the frame runs out of the picture where it is larger.
+    fit_model: bool,
     painting: Option<Painting>,
     /// The tree to pick on in the soup of a `MeshSource::Memory`.
     picking: Option<Arc<Bvh>>,
@@ -212,6 +214,7 @@ impl ModelViewer {
             bed: None,
             frame: None,
             frame_shown: true,
+            fit_model: false,
             painting: None,
             picking: None,
             light: Light::default(),
@@ -301,16 +304,31 @@ impl ModelViewer {
         }
     }
 
+    /// Whether the camera fits the model alone, leaving the frame to run out of the picture.
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub fn set_fit_model(&mut self, fit: bool) {
+        if self.fit_model != fit {
+            self.fit_model = fit;
+            self.dirty = true;
+        }
+    }
+
     /// The frame, unless the toolbar's switch hides it.
     fn shown_frame(&self) -> Option<Aabb> {
         self.frame.filter(|_| self.frame_shown)
     }
 
-    /// What the camera keeps in the picture: the model, and the frame round it while it shows.
+    /// What the camera keeps in the picture: the model, and the frame round it while it shows
+    /// (unless it fits the model alone).
     fn fitted(&self, mesh: &GpuMesh) -> Aabb {
-        match self.shown_frame() {
-            Some(f) => Aabb { min: mesh.bounds.min.min(f.min), max: mesh.bounds.max.max(f.max) },
-            None => mesh.bounds,
+        self.fitted_bounds(mesh.bounds)
+    }
+
+    /// [`Self::fitted`] for a model with these bounds.
+    fn fitted_bounds(&self, model: Aabb) -> Aabb {
+        match self.shown_frame().filter(|_| !self.fit_model) {
+            Some(f) => Aabb { min: model.min.min(f.min), max: model.max.max(f.max) },
+            None => model,
         }
     }
 
@@ -1285,6 +1303,23 @@ mod tests {
     /// Paints in a real (headless) egui context: a stroke, a Shift stroke, a double click, a
     /// turn with the right button. egui's lock is not re-entrant, so reading a `Response` inside
     /// `input(|i| …)` locks up; this runs on a thread and fails when a frame does not finish.
+    /// A small box in a large build volume: the camera keeps both in the picture, unless the
+    /// plugin asks it to fit the model; the frame is shown either way.
+    #[test]
+    fn the_camera_fits_the_model_alone_when_asked() {
+        let model = Aabb { min: glam::Vec3::splat(-10.0), max: glam::Vec3::splat(10.0) };
+        let volume = Aabb { min: glam::Vec3::splat(-125.0), max: glam::Vec3::splat(125.0) };
+        let mut viewer = ModelViewer::new();
+        assert_eq!(viewer.fitted_bounds(model), model, "no frame");
+        viewer.set_frame(Some(volume));
+        assert_eq!(viewer.fitted_bounds(model), volume, "model and frame");
+        viewer.set_fit_model(true);
+        assert_eq!(viewer.fitted_bounds(model), model, "the model alone");
+        assert_eq!(viewer.shown_frame(), Some(volume), "the frame is still drawn");
+        viewer.set_fit_model(false);
+        assert_eq!(viewer.fitted_bounds(model), volume);
+    }
+
     #[test]
     fn painting_runs_frames_without_locking_up() {
         let (done, finished) = bounded(1);

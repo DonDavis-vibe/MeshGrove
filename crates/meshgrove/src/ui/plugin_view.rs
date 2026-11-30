@@ -36,6 +36,9 @@ pub struct PanelUiState {
     escaped: Option<String>,
     /// Decoded pictures, by a hash of their data.
     textures: HashMap<u64, egui::TextureHandle>,
+    /// The pictures of the plugin's meshes ([`Node::MeshPicture`]), by key, as the host
+    /// rendered them.
+    pub pictures: HashMap<String, egui::TextureId>,
     markdown: CommonMarkCache,
 }
 
@@ -63,6 +66,8 @@ pub struct MeshViewArgs<'a> {
     /// The plugin brings tools of its own over the view's top-left corner: Meshgrove's buttons
     /// go to the top right.
     pub tools_right: bool,
+    /// The camera fits the model alone, not the frame.
+    pub fit_model: bool,
 }
 
 /// Draws `view`; `meshes` draws the panel's 3D views. Returns what the user did.
@@ -131,14 +136,17 @@ struct Picture<'a> {
     caption: Option<&'a str>,
 }
 
+/// A mesh picture's side when the plugin gives none.
+pub const MESH_PICTURE: f32 = 96.0;
+
 /// How wide Meshgrove's own buttons over a 3D view are, as signs, in the top right corner.
 const VIEW_BUTTONS: f32 = 200.0;
 
-/// Whether `node` takes all the room left below it: a split, or a scroll without a height
-/// (also inside a column, a group or a tab).
+/// Whether `node` takes all the room left below it: a split, a scroll or a 3D view without a
+/// height (also inside a column, a group or a tab).
 fn fills(node: &Node) -> bool {
     match node {
-        Node::Split { .. } | Node::Scroll { max_height: None, .. } => true,
+        Node::Split { .. } | Node::Scroll { max_height: None, .. } | Node::MeshView { height: None, .. } => true,
         Node::Column { children } | Node::Group { children, .. } => children.iter().any(fills),
         Node::Tabs { tabs, .. } => tabs.iter().any(|tab| tab.children.iter().any(fills)),
         _ => false,
@@ -518,6 +526,16 @@ impl Draw<'_> {
                 };
                 self.image(ui, data, picture);
             }
+            Node::MeshPicture { key, width, id, selected, caption, detail, .. } => {
+                let picture = Picture {
+                    width: *width,
+                    alt: None,
+                    id: id.as_deref(),
+                    selected: *selected,
+                    caption: caption.as_deref(),
+                };
+                self.mesh_picture(ui, key, picture, detail.as_deref());
+            }
             Node::Notice { level, text } => {
                 let (ink, tone, sign) = level_look(*level);
                 sc::banner(ui, tone, |ui| {
@@ -611,13 +629,22 @@ impl Draw<'_> {
                 let changes = super::canvas::show(ui, canvas);
                 self.events.extend(changes.into_iter().map(|change| Event::Canvas { id: canvas.id.clone(), change }));
             }
-            Node::MeshView { id, key, height, bed, frame, paint, tools, caption, .. } => {
+            Node::MeshView { id, key, height, bed, frame, paint, tools, caption, fit_model, .. } => {
                 let height = height.unwrap_or_else(|| ui.available_height().max(200.0));
                 let top_left = ui.cursor().min;
                 let tools_right = !tools.is_empty();
                 (self.meshes)(
                     ui,
-                    MeshViewArgs { id, key, height, bed: *bed, frame: *frame, paint: paint.as_ref(), tools_right },
+                    MeshViewArgs {
+                        id,
+                        key,
+                        height,
+                        bed: *bed,
+                        frame: *frame,
+                        paint: paint.as_ref(),
+                        tools_right,
+                        fit_model: *fit_model,
+                    },
                 );
                 let rect = Rect::from_min_size(top_left, vec2(ui.available_width().max(ui.min_rect().width()), height));
                 self.over_view(ui, rect, tools, caption.as_deref());
@@ -816,7 +843,6 @@ impl Draw<'_> {
 
     /// A picture; with an `id` one to click, framed when it is the `selected` one.
     fn image(&mut self, ui: &mut Ui, data: &str, picture: Picture) {
-        let Picture { width, alt, id, selected, caption } = picture;
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -836,75 +862,110 @@ impl Draw<'_> {
                         egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw())
                     });
                 let Some(img) = decoded else {
-                    ui.label(RichText::new(alt.unwrap_or("(?)")).weak());
+                    ui.label(RichText::new(picture.alt.unwrap_or("(?)")).weak());
                     return;
                 };
                 slot.insert(ui.ctx().load_texture(format!("plugin-image-{key}"), img, egui::TextureOptions::LINEAR))
             }
         };
-        let mut image = egui::Image::from_texture(egui::load::SizedTexture::from_handle(texture));
-        image = image.max_width(width.unwrap_or_else(|| ui.available_width()));
-        let r = match id {
-            None if caption.is_none() => ui.add(image),
-            id => {
-                // One allocation for picture and frame, so a row of them wraps like buttons do
-                // (a container in a wrapping row does not). The frame is always there, so
-                // choosing a picture moves nothing.
-                // A picture with a name is a tile of a gallery: a box of its own round both.
-                let card = caption.is_some();
-                let pad: f32 = if card { 8.0 } else { 4.0 };
-                let tex = texture.size_vec2();
-                // `width` is the picture's; the frame goes round it.
-                let max = width.unwrap_or_else(|| ui.available_width() - 2.0 * pad).max(1.0);
-                let size = if tex.x > max { tex * (max / tex.x) } else { tex };
-                // A caption takes a line under the picture, inside the frame.
-                let t = Tokens::get();
-                let line = if caption.is_some() { t.font_small + t.space_4 } else { 0.0 };
-                let sense = if id.is_some() { Sense::click() } else { Sense::hover() };
-                let (rect, r) = ui.allocate_exact_size(size + vec2(2.0 * pad, 2.0 * pad + line), sense);
-                let r = if id.is_some() { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r };
-                if ui.is_rect_visible(rect) {
-                    if card {
-                        ui.painter().rect(
-                            rect,
-                            t.radius_md,
-                            t.control_fill,
-                            t.control_border_stroke(t.control_border),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                    let picture = Rect::from_min_size(rect.min + vec2(pad, pad), size);
-                    image.paint_at(ui, picture);
-                    if let Some(caption) = caption {
-                        let ink = t.form_ink;
-                        let mut job = egui::text::LayoutJob::simple_singleline(
-                            caption.to_owned(),
-                            sc::type_face::semibold(t.font_small),
-                            ink,
-                        );
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(size.x);
-                        let galley = ui.fonts_mut(|f| f.layout_job(job));
-                        let at = pos2(picture.center().x - galley.size().x / 2.0, picture.bottom() + t.space_2);
-                        ui.painter().galley(at, galley, ink);
-                    }
-                    let stroke = match (selected, r.hovered()) {
-                        (true, _) => egui::Stroke::new(2.0, ui.visuals().selection.bg_fill),
-                        (false, true) => ui.visuals().widgets.hovered.bg_stroke,
-                        (false, false) => egui::Stroke::NONE,
-                    };
-                    let corner = if card { t.radius_md.into() } else { egui::CornerRadius::same(4) };
-                    ui.painter().rect_stroke(rect, corner, stroke, egui::StrokeKind::Inside);
-                }
-                if let Some(id) = id
-                    && r.clicked()
-                {
-                    self.events.push(Event::Click { id: id.to_owned() });
-                }
-                r
+        let texture = egui::load::SizedTexture::from_handle(texture);
+        if picture.id.is_none() && picture.caption.is_none() {
+            let image = egui::Image::from_texture(texture);
+            let r = ui.add(image.max_width(picture.width.unwrap_or_else(|| ui.available_width())));
+            if let Some(text) = picture.alt {
+                r.on_hover_text(text);
             }
-        };
-        if let Some(text) = alt.or(caption) {
-            r.on_hover_text(text);
+            return;
+        }
+        let max = picture.width;
+        self.tile(ui, picture, None, |avail| {
+            let max = max.unwrap_or(avail).max(1.0);
+            let size = if texture.size.x > max { texture.size * (max / texture.size.x) } else { texture.size };
+            (size, Some(texture))
+        });
+    }
+
+    /// A picture of one of the plugin's meshes, as the host rendered it (a loading mark until
+    /// it did), in a tile like a captioned picture.
+    fn mesh_picture(&mut self, ui: &mut Ui, key: &str, picture: Picture, detail: Option<&str>) {
+        let side = picture.width.unwrap_or(MESH_PICTURE).max(8.0);
+        let texture = self.state.pictures.get(key).map(|id| egui::load::SizedTexture::new(*id, vec2(side, side)));
+        self.tile(ui, picture, detail, |_| (vec2(side, side), texture));
+    }
+
+    /// A picture in a frame: clickable as `id`, framed when `selected`; with a `caption` a tile
+    /// of a gallery, a box of its own with the name (and a `detail` line) under the picture.
+    /// `sized` gives the picture's size for the width there is, and its texture (a loading
+    /// mark without one).
+    fn tile(
+        &mut self,
+        ui: &mut Ui,
+        picture: Picture,
+        detail: Option<&str>,
+        sized: impl FnOnce(f32) -> (egui::Vec2, Option<egui::load::SizedTexture>),
+    ) {
+        let Picture { alt, id, selected, caption, .. } = picture;
+        // One allocation for picture and frame, so a row of them wraps like buttons do (a
+        // container in a wrapping row does not). The frame is always there, so choosing a
+        // picture moves nothing.
+        let card = caption.is_some();
+        let pad: f32 = if card { 8.0 } else { 4.0 };
+        let (size, texture) = sized((ui.available_width() - 2.0 * pad).max(1.0));
+        // A caption takes a line under the picture, inside the frame; a detail one more.
+        let t = Tokens::get();
+        let line = |on: bool| if on { t.font_small + t.space_4 } else { 0.0 };
+        let lines = line(caption.is_some()) + line(caption.is_some() && detail.is_some());
+        let sense = if id.is_some() { Sense::click() } else { Sense::hover() };
+        let (rect, r) = ui.allocate_exact_size(size + vec2(2.0 * pad, 2.0 * pad + lines), sense);
+        let r = if id.is_some() { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r };
+        if ui.is_rect_visible(rect) {
+            if card {
+                ui.painter().rect(
+                    rect,
+                    t.radius_md,
+                    t.control_fill,
+                    t.control_border_stroke(t.control_border),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let area = Rect::from_min_size(rect.min + vec2(pad, pad), size);
+            match texture {
+                Some(texture) => egui::Image::from_texture(texture).paint_at(ui, area),
+                None => {
+                    let mut inner = ui.new_child(UiBuilder::new().max_rect(area));
+                    inner.centered_and_justified(|ui| super::loading::mark_sized(ui, (size.x * 0.4).min(32.0)));
+                }
+            }
+            let mut below = area.bottom() + t.space_2;
+            let mut text = |text: &str, font: egui::FontId, ink: Color32| {
+                let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, ink);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(size.x);
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                ui.painter().galley(pos2(area.center().x - galley.size().x / 2.0, below), galley, ink);
+                below += t.font_small + t.space_4;
+            };
+            if let Some(caption) = caption {
+                text(caption, sc::type_face::semibold(t.font_small), t.form_ink);
+                if let Some(detail) = detail {
+                    text(detail, egui::FontId::proportional(t.font_small), t.form_dim);
+                }
+            }
+            let stroke = match (selected, r.hovered()) {
+                (true, _) => egui::Stroke::new(2.0, ui.visuals().selection.bg_fill),
+                (false, true) => ui.visuals().widgets.hovered.bg_stroke,
+                (false, false) => egui::Stroke::NONE,
+            };
+            let corner = if card { t.radius_md.into() } else { egui::CornerRadius::same(4) };
+            ui.painter().rect_stroke(rect, corner, stroke, egui::StrokeKind::Inside);
+        }
+        if let Some(id) = id
+            && r.clicked()
+        {
+            self.events.push(Event::Click { id: id.to_owned() });
+        }
+        let hover = [alt.or(caption), detail].into_iter().flatten().collect::<Vec<_>>().join("\n");
+        if !hover.is_empty() {
+            r.on_hover_text(hover);
         }
     }
 
@@ -1253,8 +1314,17 @@ mod tests {
     /// for each input of `steps`, which sees what the last settling frame drew. The events the
     /// view sent, and what the last frame drew.
     fn drive(view: &View, width: f32, steps: impl FnOnce(&Shapes) -> Vec<Vec<egui::Event>>) -> (Vec<Event>, Shapes) {
+        drive_in(view, width, PanelUiState::default(), steps)
+    }
+
+    /// [`drive`] with what the panel kept (the host's pictures of meshes, say).
+    fn drive_in(
+        view: &View,
+        width: f32,
+        mut state: PanelUiState,
+        steps: impl FnOnce(&Shapes) -> Vec<Vec<egui::Event>>,
+    ) -> (Vec<Event>, Shapes) {
         let ctx = egui::Context::default();
-        let mut state = PanelUiState::default();
         let mut events = Vec::new();
         let mut time = 0.0;
         let mut frame = |input: Vec<egui::Event>, events: &mut Vec<Event>| {
@@ -1527,6 +1597,48 @@ mod tests {
         assert!((gaps[0] - gaps[1]).abs() < 0.5, "{gaps:?}");
         // A click on the name is a click on the tile.
         assert_eq!(click_at(&view(row), bark.1.center()), [Event::Click { id: "t0".into() }]);
+    }
+
+    /// Pictures of the plugin's meshes as a strip of parts: a tile each with its name and a
+    /// line under it, a loading mark until the host rendered the picture (in the same room, so
+    /// nothing moves when it comes), clicked like a picture with an id.
+    #[test]
+    fn a_picture_of_a_mesh_is_a_tile_with_its_name_and_a_line() {
+        let row = serde_json::json!({"type": "row", "children": [
+            {"type": "mesh_picture", "key": "box", "revision": 1, "width": 80.0, "id": "part:0",
+             "selected": true, "caption": "Box", "detail": "160 g · bed 1"},
+            {"type": "mesh_picture", "key": "lid", "revision": 1, "width": 80.0, "id": "part:1",
+             "caption": "Lid", "detail": "74 g · bed 1"}]});
+        let view = view(row);
+        let rendered = egui::TextureId::User(7);
+        let state = || {
+            let mut state = PanelUiState::default();
+            state.pictures.insert("box".into(), rendered);
+            state
+        };
+        let (_, shapes) = drive_in(&view, 600.0, state(), |_| Vec::new());
+        let rects = picture_rects(&shapes);
+        assert_eq!(rects.len(), 1, "only the box is rendered yet: {rects:?}");
+        assert!((rects[0].width() - 80.0).abs() < 0.5 && (rects[0].height() - 80.0).abs() < 0.5, "{rects:?}");
+        let drawn = texts(&shapes);
+        let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("{text} drawn")).1;
+        let (name, line) = (at("Box"), at("160 g · bed 1"));
+        assert!(name.top() >= rects[0].bottom() && line.top() >= name.bottom(), "the name, then the line");
+        // The lid's tile waits with a loading mark, as wide as the box's and level with it.
+        let (lid, lid_line) = (at("Lid"), at("74 g · bed 1"));
+        assert!((lid.top() - name.top()).abs() < 0.5 && (lid_line.top() - line.top()).abs() < 0.5);
+        assert!((lid.center().x - name.center().x - (lid_line.center().x - line.center().x)).abs() < 0.5);
+        // Once both are rendered nothing moves.
+        let mut both = state();
+        both.pictures.insert("lid".into(), egui::TextureId::User(8));
+        let (_, after) = drive_in(&view, 600.0, both, |_| Vec::new());
+        let later = picture_rects(&after);
+        assert_eq!(later.len(), 2);
+        assert!(later.iter().any(|r| (r.center().x - lid.center().x).abs() < 0.5), "{later:?} {lid:?}");
+        // A click on the line picks the part too.
+        let click = |p: egui::Pos2| vec![vec![egui::Event::PointerMoved(p), button(p, true)], vec![button(p, false)]];
+        let (events, _) = drive_in(&view, 600.0, state(), |_| click(lid_line.center()));
+        assert_eq!(events, [Event::Click { id: "part:1".into() }]);
     }
 
     /// A row of pictures in a part of a split wraps at the part's width, as a gallery should;
@@ -1860,6 +1972,15 @@ mod tests {
             assert!(apply.top() > 500.0, "at the bottom: {apply:?}");
             assert!(at("line 0").is_some_and(|r| r.top() < 100.0), "the page starts at the top");
         }
+        // A 3D view without a height leaves room for the parts under it, as Boxgrove's strip.
+        let parts = serde_json::json!({"type": "column", "children": [
+            {"type": "mesh_view", "id": "v", "key": "preview", "revision": 1},
+            {"type": "row", "children": [
+                {"type": "mesh_picture", "key": "p0", "revision": 1, "caption": "Box", "detail": "bed 1"},
+                {"type": "mesh_picture", "key": "p1", "revision": 1, "caption": "Lid", "detail": "bed 1"}]}]});
+        let (_, shapes) = drive(&view(parts), 500.0, |_| Vec::new());
+        let lid = texts(&shapes).into_iter().find(|(t, ..)| t == "Lid").expect("the strip is drawn").1;
+        assert!(lid.bottom() <= 600.0 && lid.top() > 400.0, "in sight at the bottom: {lid:?}");
         // Without anything after it, a scroll still takes the whole height.
         let (_, shapes) =
             drive(&view(serde_json::json!({"type": "column", "children": [scroll]})), 500.0, |_| Vec::new());
