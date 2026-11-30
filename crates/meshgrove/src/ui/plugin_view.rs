@@ -850,25 +850,36 @@ impl Draw<'_> {
                 // One allocation for picture and frame, so a row of them wraps like buttons do
                 // (a container in a wrapping row does not). The frame is always there, so
                 // choosing a picture moves nothing.
-                const PAD: f32 = 4.0;
+                // A picture with a name is a tile of a gallery: a box of its own round both.
+                let card = caption.is_some();
+                let pad: f32 = if card { 8.0 } else { 4.0 };
                 let tex = texture.size_vec2();
                 // `width` is the picture's; the frame goes round it.
-                let max = width.unwrap_or_else(|| ui.available_width() - 2.0 * PAD).max(1.0);
+                let max = width.unwrap_or_else(|| ui.available_width() - 2.0 * pad).max(1.0);
                 let size = if tex.x > max { tex * (max / tex.x) } else { tex };
                 // A caption takes a line under the picture, inside the frame.
                 let t = Tokens::get();
                 let line = if caption.is_some() { t.font_small + t.space_4 } else { 0.0 };
                 let sense = if id.is_some() { Sense::click() } else { Sense::hover() };
-                let (rect, r) = ui.allocate_exact_size(size + vec2(2.0 * PAD, 2.0 * PAD + line), sense);
+                let (rect, r) = ui.allocate_exact_size(size + vec2(2.0 * pad, 2.0 * pad + line), sense);
                 let r = if id.is_some() { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r };
                 if ui.is_rect_visible(rect) {
-                    let picture = Rect::from_min_size(rect.min + vec2(PAD, PAD), size);
+                    if card {
+                        ui.painter().rect(
+                            rect,
+                            t.radius_md,
+                            t.control_fill,
+                            t.control_border_stroke(t.control_border),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    let picture = Rect::from_min_size(rect.min + vec2(pad, pad), size);
                     image.paint_at(ui, picture);
                     if let Some(caption) = caption {
-                        let ink = if selected { t.form_ink } else { t.form_dim };
+                        let ink = t.form_ink;
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             caption.to_owned(),
-                            egui::FontId::proportional(t.font_small),
+                            sc::type_face::semibold(t.font_small),
                             ink,
                         );
                         job.wrap = egui::text::TextWrapping::truncate_at_width(size.x);
@@ -881,7 +892,8 @@ impl Draw<'_> {
                         (false, true) => ui.visuals().widgets.hovered.bg_stroke,
                         (false, false) => egui::Stroke::NONE,
                     };
-                    ui.painter().rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
+                    let corner = if card { t.radius_md.into() } else { egui::CornerRadius::same(4) };
+                    ui.painter().rect_stroke(rect, corner, stroke, egui::StrokeKind::Inside);
                 }
                 if let Some(id) = id
                     && r.clicked()

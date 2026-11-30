@@ -519,7 +519,7 @@ plugin's values count: it may correct or refuse them.
 | `tabs` | `Changed {value: index}` when another tab is picked |
 | `label` (style: body, heading, strong, small, weak, mono), `markdown`, `separator`, `notice` (info, success, warn, error), `progress` (`fraction`; none = busy) | — |
 | `spacer` (from 0.15.0) | — in a `row`, what follows it stands at the row's right edge (an "Apply" that ends a line of Back and Next); older versions show a placeholder |
-| `image` (base64 PNG/JPEG, `width`: at most that wide, `alt`: shown on hover) | — ; with an `id` (from 0.9.0) `Click`, like a button. `selected` draws a frame round the one that is chosen: a gallery to pick from. Older versions show the picture and ignore clicks. `caption` (from 0.15.0): a name under the picture, as wide as the picture (shortened with …, the whole on hover), so the tiles of a gallery keep one width |
+| `image` (base64 PNG/JPEG, `width`: at most that wide, `alt`: shown on hover) | — ; with an `id` (from 0.9.0) `Click`, like a button. `selected` draws a frame round the one that is chosen: a gallery to pick from. Older versions show the picture and ignore clicks. `caption` (from 0.15.0): a name under the picture, as wide as the picture (shortened with …, the whole on hover), both in a box of their own: the tiles of a gallery keep one size, as in Bingrove's |
 | `button` (primary, enabled) | `Click` |
 | `text_input` | `Changed {value: text}` on Enter or when the field loses focus, not per keystroke |
 | `number_input` (min, max, step, decimals, unit) | `Changed {value: number}` once a typed number is done (Enter, Tab or leaving the field; Escape drops it), or when a drag is let go. With `unit: mm` it shows the user's unit (inches when imperial) but **always sends millimetres** |
