@@ -121,6 +121,16 @@ fn part_labels(ui: &Ui, node: &Node) -> f32 {
     }
 }
 
+/// How a picture is drawn: at most `width` wide, `alt` on hover, clicked as `id`, framed when
+/// `selected`, with `caption` under it.
+struct Picture<'a> {
+    width: Option<f32>,
+    alt: Option<&'a str>,
+    id: Option<&'a str>,
+    selected: bool,
+    caption: Option<&'a str>,
+}
+
 /// How wide Meshgrove's own buttons over a 3D view are, as signs, in the top right corner.
 const VIEW_BUTTONS: f32 = 200.0;
 
@@ -497,8 +507,15 @@ impl Draw<'_> {
             Node::Separator => {
                 ui.separator();
             }
-            Node::Image { data, width, alt, id, selected, .. } => {
-                self.image(ui, data, *width, alt.as_deref(), id.as_deref(), *selected);
+            Node::Image { data, width, alt, id, selected, caption, .. } => {
+                let picture = Picture {
+                    width: *width,
+                    alt: alt.as_deref(),
+                    id: id.as_deref(),
+                    selected: *selected,
+                    caption: caption.as_deref(),
+                };
+                self.image(ui, data, picture);
             }
             Node::Notice { level, text } => {
                 let (ink, tone, sign) = level_look(*level);
@@ -797,15 +814,8 @@ impl Draw<'_> {
     }
 
     /// A picture; with an `id` one to click, framed when it is the `selected` one.
-    fn image(
-        &mut self,
-        ui: &mut Ui,
-        data: &str,
-        width: Option<f32>,
-        alt: Option<&str>,
-        id: Option<&str>,
-        selected: bool,
-    ) {
+    fn image(&mut self, ui: &mut Ui, data: &str, picture: Picture) {
+        let Picture { width, alt, id, selected, caption } = picture;
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -834,8 +844,8 @@ impl Draw<'_> {
         let mut image = egui::Image::from_texture(egui::load::SizedTexture::from_handle(texture));
         image = image.max_width(width.unwrap_or_else(|| ui.available_width()));
         let r = match id {
-            None => ui.add(image),
-            Some(id) => {
+            None if caption.is_none() => ui.add(image),
+            id => {
                 // One allocation for picture and frame, so a row of them wraps like buttons do
                 // (a container in a wrapping row does not). The frame is always there, so
                 // choosing a picture moves nothing.
@@ -844,10 +854,27 @@ impl Draw<'_> {
                 // `width` is the picture's; the frame goes round it.
                 let max = width.unwrap_or_else(|| ui.available_width() - 2.0 * PAD).max(1.0);
                 let size = if tex.x > max { tex * (max / tex.x) } else { tex };
-                let (rect, r) = ui.allocate_exact_size(size + vec2(2.0 * PAD, 2.0 * PAD), Sense::click());
-                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                // A caption takes a line under the picture, inside the frame.
+                let t = Tokens::get();
+                let line = if caption.is_some() { t.font_small + t.space_4 } else { 0.0 };
+                let sense = if id.is_some() { Sense::click() } else { Sense::hover() };
+                let (rect, r) = ui.allocate_exact_size(size + vec2(2.0 * PAD, 2.0 * PAD + line), sense);
+                let r = if id.is_some() { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r };
                 if ui.is_rect_visible(rect) {
-                    image.paint_at(ui, rect.shrink(PAD));
+                    let picture = Rect::from_min_size(rect.min + vec2(PAD, PAD), size);
+                    image.paint_at(ui, picture);
+                    if let Some(caption) = caption {
+                        let ink = if selected { t.form_ink } else { t.form_dim };
+                        let mut job = egui::text::LayoutJob::simple_singleline(
+                            caption.to_owned(),
+                            egui::FontId::proportional(t.font_small),
+                            ink,
+                        );
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(size.x);
+                        let galley = ui.fonts_mut(|f| f.layout_job(job));
+                        let at = pos2(picture.center().x - galley.size().x / 2.0, picture.bottom() + t.space_2);
+                        ui.painter().galley(at, galley, ink);
+                    }
                     let stroke = match (selected, r.hovered()) {
                         (true, _) => egui::Stroke::new(2.0, ui.visuals().selection.bg_fill),
                         (false, true) => ui.visuals().widgets.hovered.bg_stroke,
@@ -855,14 +882,16 @@ impl Draw<'_> {
                     };
                     ui.painter().rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
                 }
-                if r.clicked() {
+                if let Some(id) = id
+                    && r.clicked()
+                {
                     self.events.push(Event::Click { id: id.to_owned() });
                 }
                 r
             }
         };
-        if let Some(alt) = alt {
-            r.on_hover_text(alt);
+        if let Some(text) = alt.or(caption) {
+            r.on_hover_text(text);
         }
     }
 
@@ -1446,6 +1475,38 @@ mod tests {
         let mut out = Vec::new();
         shapes.iter().for_each(|s| walk(&s.shape, &mut out));
         out
+    }
+
+    /// Tiles with a name under the picture: every tile as wide as its picture, a long name
+    /// shortened, a click on the name picks the tile too.
+    #[test]
+    fn a_picture_carries_its_name_under_it() {
+        let names = ["Bark", "Intersecting circles", "Dots"];
+        let tiles: Vec<serde_json::Value> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                serde_json::json!({"type": "image", "data": picture([60, 60, 60]), "width": 64.0,
+                "id": format!("t{i}"), "caption": name})
+            })
+            .collect();
+        let row = serde_json::json!({"type": "row", "children": tiles});
+        let (_, shapes) = drive(&view(row.clone()), 600.0, |_| Vec::new());
+        let rects = picture_rects(&shapes);
+        assert_eq!(rects.len(), 3);
+        let drawn = texts(&shapes);
+        let bark = drawn.iter().find(|(t, ..)| t == "Bark").expect("the short name whole");
+        assert!(
+            bark.1.top() >= rects[0].bottom() && bark.1.center().x - rects[0].center().x < 1.0,
+            "under it, centred"
+        );
+        let long = drawn.iter().find(|(t, ..)| t.starts_with("Intersecting")).expect("the long name");
+        assert!(long.2 && long.1.width() <= 64.5, "shortened to the picture's width: {long:?}");
+        // The tiles stand one width apart: the long name does not widen its tile.
+        let gaps: Vec<f32> = rects.windows(2).map(|w| w[1].left() - w[0].left()).collect();
+        assert!((gaps[0] - gaps[1]).abs() < 0.5, "{gaps:?}");
+        // A click on the name is a click on the tile.
+        assert_eq!(click_at(&view(row), bark.1.center()), [Event::Click { id: "t0".into() }]);
     }
 
     /// A row of pictures in a part of a split wraps at the part's width, as a gallery should;

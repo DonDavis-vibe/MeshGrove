@@ -120,6 +120,11 @@ pub enum Node {
         /// From API 0.2.
         #[serde(default, skip_serializing_if = "is_false")]
         selected: bool,
+        /// A name under the picture, as wide as it (shortened with … when longer, the whole on
+        /// hover): tiles of a gallery keep one width. From Meshgrove 0.15.0; older ones show
+        /// the picture alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
     },
     Notice {
         #[serde(default)]
