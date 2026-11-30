@@ -6,6 +6,7 @@ pub mod chat;
 pub mod chat_input;
 pub mod details;
 pub mod dialogs;
+pub mod dimensions;
 pub mod duplicates;
 #[cfg(feature = "plugins")]
 pub mod folder_pick;

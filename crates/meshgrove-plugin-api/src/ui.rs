@@ -274,6 +274,13 @@ pub enum Node {
         /// Meshgrove 0.15.0; older ones keep model and frame in the picture.
         #[serde(default, skip_serializing_if = "is_false")]
         fit_model: bool,
+        /// Sizes drawn on the model as in a drawing: extension lines from its edges, a line with
+        /// arrows, the number in the middle, coloured by axis. Meshgrove puts each on an edge
+        /// that faces the camera; a click on an editable one lets the user type a new size,
+        /// sent as [`Event::Changed`] with the dimension's id and the size in millimetres. From
+        /// Meshgrove 0.15.0; older ones leave them out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dimensions: Vec<MeshDimension>,
     },
     /// A small picture of one of the plugin's meshes, as Meshgrove renders models for its
     /// gallery: when `revision` changes it asks `panel.mesh(key)` anew (a key a
@@ -378,6 +385,40 @@ pub struct MeshOverlay {
     /// `#rrggbb` or `#rrggbbaa` per class.
     #[serde(default)]
     pub palette: Vec<String>,
+}
+
+/// One size on a [`Node::MeshView`]: how long a box is along one axis.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MeshDimension {
+    /// Names the size in [`Event::Changed`] when the user types a new one.
+    pub id: String,
+    /// The box the size is measured on (its minimum and maximum corner, in the coordinates of
+    /// the triangles), usually the model's outside or the space it fits.
+    pub bounds: [[f32; 3]; 2],
+    /// Which way the size runs.
+    pub axis: Axis,
+    /// The size in millimetres, as the number shows it (in the user's units).
+    pub value: f64,
+    /// Decimals of the number (1 when not set; two more in inches).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u8>,
+    /// The user may type a new size within this range (millimetres); none: shown only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<[f64; 2]>,
+    /// Dashed lines: a second set, as the space the model fits beside the model's own sizes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dashed: bool,
+}
+
+/// An axis of the plugin's coordinates; dimensions are coloured by it (x red, y green, z blue).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    X,
+    Y,
+    Z,
 }
 
 /// A point on a mesh view's triangles, in the plugin's coordinates.
@@ -1059,6 +1100,32 @@ mod tests {
         assert!(matches!(fitted, Node::MeshView { fit_model: true, .. }));
     }
 
+    /// A dimension as `docs/plugins.md` shows it; a view without any writes none.
+    #[test]
+    fn dimensions_read_as_documented() {
+        let json = serde_json::json!({"type": "mesh_view", "id": "v", "key": "k", "revision": 1, "dimensions": [
+            {"id": "w", "bounds": [[0.0, 0.0, 0.0], [163.5, 113.5, 64.5]], "axis": "x", "value": 163.6,
+             "edit": [20.0, 400.0]},
+            {"id": "frame_w", "bounds": [[-5.0, -5.0, 0.0], [170.0, 120.0, 70.0]], "axis": "z", "value": 70.0,
+             "decimals": 0, "dashed": true}]});
+        let view: Node = serde_json::from_value(json.clone()).unwrap();
+        let Node::MeshView { dimensions, .. } = &view else { panic!() };
+        assert_eq!(
+            dimensions[0],
+            MeshDimension {
+                id: "w".into(),
+                bounds: [[0.0, 0.0, 0.0], [163.5, 113.5, 64.5]],
+                axis: Axis::X,
+                value: 163.6,
+                decimals: None,
+                edit: Some([20.0, 400.0]),
+                dashed: false,
+            }
+        );
+        assert!(dimensions[1].dashed && dimensions[1].axis == Axis::Z && dimensions[1].edit.is_none());
+        assert_eq!(serde_json::to_value(&view).unwrap(), json);
+    }
+
     #[test]
     fn a_bundles_outcome_reads_as_documented() {
         let applied =
@@ -1149,6 +1216,7 @@ mod tests {
                     tools: vec![Node::button("undo", "Undo")],
                     caption: Some("Click a face".into()),
                     fit_model: true,
+                    dimensions: Vec::new(),
                 }),
             },
             Node::Canvas(Canvas {

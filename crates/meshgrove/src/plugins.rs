@@ -223,6 +223,32 @@ impl PanelMesh {
     }
 
     /// Shows the space the model is meant to fit, given in the plugin's coordinates.
+    /// The plugin's sizes on the model, moved into the viewer's recentred coordinates.
+    pub fn set_dimensions(&mut self, dimensions: &[meshgrove_plugin_api::ui::MeshDimension]) {
+        use meshgrove_plugin_api::ui::Axis;
+        let dims = dimensions
+            .iter()
+            .map(|d| {
+                let [min, max] = d.bounds.map(glam::Vec3::from);
+                crate::ui::dimensions::Dimension {
+                    id: d.id.clone(),
+                    min: min.min(max) - self.centre,
+                    max: min.max(max) - self.centre,
+                    axis: match d.axis {
+                        Axis::X => 0,
+                        Axis::Y => 1,
+                        Axis::Z => 2,
+                    },
+                    value: d.value,
+                    decimals: d.decimals.unwrap_or(1),
+                    edit: d.edit,
+                    dashed: d.dashed,
+                }
+            })
+            .collect();
+        self.viewer.set_dimensions(dims);
+    }
+
     pub fn set_frame(&mut self, frame: Option<[[f32; 3]; 2]>) {
         let frame = frame.map(|[min, max]| {
             let (min, max) = (glam::Vec3::from(min), glam::Vec3::from(max));

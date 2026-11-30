@@ -68,6 +68,8 @@ pub struct MeshViewArgs<'a> {
     pub tools_right: bool,
     /// The camera fits the model alone, not the frame.
     pub fit_model: bool,
+    /// Sizes drawn on the model.
+    pub dimensions: &'a [meshgrove_plugin_api::ui::MeshDimension],
 }
 
 /// Draws `view`; `meshes` draws the panel's 3D views. Returns what the user did.
@@ -629,7 +631,7 @@ impl Draw<'_> {
                 let changes = super::canvas::show(ui, canvas);
                 self.events.extend(changes.into_iter().map(|change| Event::Canvas { id: canvas.id.clone(), change }));
             }
-            Node::MeshView { id, key, height, bed, frame, paint, tools, caption, fit_model, .. } => {
+            Node::MeshView { id, key, height, bed, frame, paint, tools, caption, fit_model, dimensions, .. } => {
                 let height = height.unwrap_or_else(|| ui.available_height().max(200.0));
                 let top_left = ui.cursor().min;
                 let tools_right = !tools.is_empty();
@@ -644,6 +646,7 @@ impl Draw<'_> {
                         paint: paint.as_ref(),
                         tools_right,
                         fit_model: *fit_model,
+                        dimensions,
                     },
                 );
                 let rect = Rect::from_min_size(top_left, vec2(ui.available_width().max(ui.min_rect().width()), height));

@@ -427,6 +427,7 @@ impl GuestPanel for BoxPanel {
                 tools: Vec::new(),
                 caption: None,
                 fit_model: false,
+                dimensions: Vec::new(),
             },
             Node::row(vec![
                 Node::Label {

@@ -592,6 +592,7 @@ impl App {
             m.viewer.set_tools_right(args.tools_right);
             m.set_frame(args.frame);
             m.viewer.set_fit_model(args.fit_model);
+            m.set_dimensions(args.dimensions);
             m.viewer.set_paint(args.paint.map(crate::plugin_mesh::paint_mode));
             ui.allocate_ui(size, |ui| {
                 ui.set_min_size(size);
@@ -600,6 +601,12 @@ impl App {
                 }
                 m.viewer.ui(ui, rs, renderer);
             });
+            painted.extend(
+                m.viewer
+                    .take_typed()
+                    .into_iter()
+                    .map(|(id, mm)| meshgrove_plugin_api::ui::Event::Changed { id, value: serde_json::json!(mm) }),
+            );
             let centre = m.centre;
             painted.extend(
                 m.viewer.take_paint(busy).into_iter().map(|out| crate::plugin_mesh::to_event(args.id, centre, out)),

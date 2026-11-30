@@ -21,11 +21,11 @@ impl Lang {
         }
     }
 
-    fn current() -> Lang {
+    pub fn current() -> Lang {
         Lang::from_tag(&rust_i18n::locale())
     }
 
-    fn decimal_sep(self) -> char {
+    pub fn decimal_sep(self) -> char {
         if self == Lang::De { ',' } else { '.' }
     }
 

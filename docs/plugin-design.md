@@ -45,6 +45,11 @@ A panel that makes or changes a model has two sides, in a `split` (the user can 
 - **Over the model:** the plugin's own tools in `tools` (top left, one per line), for example
   "Assembled / On its bed" as a `radio`. Meshgrove's own buttons then move to the top right.
   `caption` (bottom left) says how the tool in hand works, in one line.
+- **Sizes on the model:** `dimensions` on the `mesh_view` show the sizes of what is made where
+  it is, and let the user type a new one there: in the step that sets the size, and in the
+  others behind a "📏 Sizes" switch among the tools. Show the outside (what the edges measure)
+  and turn a typed size into the step's own fields; a second set for the space it fits is
+  dashed. None on a part shown alone on its bed.
 - **Under the model:** when the result has several parts, a strip of `mesh_picture` tiles, one
   per part plus "All". Each tile has the part's name as `caption` and one `detail` line
   ("160 g · bed 1"). A click shows that part alone; a second click on the chosen one, or "All",

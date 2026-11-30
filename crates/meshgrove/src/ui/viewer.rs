@@ -157,6 +157,11 @@ pub struct ModelViewer {
     /// The camera fits the model alone; the frame runs out of the picture where it is larger.
     fit_model: bool,
     painting: Option<Painting>,
+    /// Sizes drawn on the model (a plugin's), in the mesh's recentred coordinates.
+    dimensions: Vec<super::dimensions::Dimension>,
+    dimensions_ui: super::dimensions::DimensionsUi,
+    /// Sizes the user typed since they were last taken: (id, millimetres).
+    typed: Vec<(String, f64)>,
     /// The tree to pick on in the soup of a `MeshSource::Memory`.
     picking: Option<Arc<Bvh>>,
     light: Light,
@@ -217,6 +222,9 @@ impl ModelViewer {
             fit_model: false,
             painting: None,
             picking: None,
+            dimensions: Vec::new(),
+            dimensions_ui: Default::default(),
+            typed: Vec::new(),
             light: Light::default(),
         }
     }
@@ -304,6 +312,30 @@ impl ModelViewer {
         }
     }
 
+    /// The sizes to draw on the model (recentred coordinates); an open field whose size is gone
+    /// closes.
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub fn set_dimensions(&mut self, dimensions: Vec<super::dimensions::Dimension>) {
+        if let Some(e) = &self.dimensions_ui.editing
+            && !dimensions.iter().any(|d| d.id == e.id && d.edit.is_some())
+        {
+            self.dimensions_ui.editing = None;
+        }
+        // Sizes coming or going change the room the camera leaves round the model.
+        if self.dimensions.is_empty() != dimensions.is_empty()
+            || self.dimensions.iter().zip(&dimensions).any(|(a, b)| a.min != b.min || a.max != b.max)
+        {
+            self.dirty = true;
+        }
+        self.dimensions = dimensions;
+    }
+
+    /// The sizes the user typed since the last call: (id, millimetres).
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub fn take_typed(&mut self) -> Vec<(String, f64)> {
+        std::mem::take(&mut self.typed)
+    }
+
     /// Whether the camera fits the model alone, leaving the frame to run out of the picture.
     #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
     pub fn set_fit_model(&mut self, fit: bool) {
@@ -326,10 +358,18 @@ impl ModelViewer {
 
     /// [`Self::fitted`] for a model with these bounds.
     fn fitted_bounds(&self, model: Aabb) -> Aabb {
-        match self.shown_frame().filter(|_| !self.fit_model) {
+        let fitted = match self.shown_frame().filter(|_| !self.fit_model) {
             Some(f) => Aabb { min: model.min.min(f.min), max: model.max.max(f.max) },
             None => model,
+        };
+        if self.dimensions.is_empty() {
+            return fitted;
         }
+        // Sizes on the model: their boxes in the picture, and room round them for the lines and
+        // the numbers.
+        let all = self.dimensions.iter().fold(fitted, |b, d| Aabb { min: b.min.min(d.min), max: b.max.max(d.max) });
+        let room = Vec3::splat(all.size().max_element() * 0.18);
+        Aabb { min: all.min - room, max: all.max + room }
     }
 
     /// Shows or hides the buttons over the view.
@@ -548,6 +588,7 @@ impl ModelViewer {
             }
         }
         self.paint_measure(ui, &mesh, rect);
+        self.paint_dimensions(ui, &mesh, rect);
         self.paint_brush(ui, &mesh, rect);
         if self.tools
             && let Some(m) = self.toolbar(ui, rect, rs, renderer, &mesh)
@@ -1026,6 +1067,28 @@ impl ModelViewer {
             }
             y += 50.0;
         }
+    }
+
+    /// The plugin's sizes on the model, each on an edge facing the camera; a click on one types
+    /// a new size.
+    fn paint_dimensions(&mut self, ui: &mut Ui, mesh: &GpuMesh, rect: Rect) {
+        if self.dimensions.is_empty() {
+            return;
+        }
+        let (bounds, aspect, view) = (self.fitted(mesh), rect.aspect_ratio(), &self.view);
+        let project = |p: Vec3| {
+            project_point(&bounds, view, aspect, p)
+                .map(|n| pos2(rect.center().x + n.x * rect.width() * 0.5, rect.center().y - n.y * rect.height() * 0.5))
+        };
+        let towards = |p: Vec3| {
+            let ndc = project_point(&bounds, view, aspect, p).unwrap_or(Vec2::ZERO);
+            view_ray(&bounds, view, aspect, ndc).1
+        };
+        let placed: Vec<_> =
+            self.dimensions.iter().map(|d| super::dimensions::place(d, &project, &towards, rect)).collect();
+        let units = meshgrove_core::config::display_units();
+        let typed = super::dimensions::show(ui, rect, &self.dimensions, &placed, &mut self.dimensions_ui, units);
+        self.typed.extend(typed);
     }
 
     /// The frame round the model. Called twice: before the picture of the model for what lies
