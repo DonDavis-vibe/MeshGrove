@@ -11,6 +11,11 @@ user's permission) and exports `plugin` (manifest, tools, jobs, file handler, pa
 in a sandbox: no network, no environment, only its own `/data`, the staging folder `/out` and
 `/tmp`.
 
+How to write one: [docs/plugins.md](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/plugins.md).
+How its panel should look and behave, so that every plugin feels like one program (AI agents:
+read it before you design a panel):
+[docs/plugin-design.md](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/plugin-design.md).
+
 With the feature `guest` the crate brings the Rust bindings and helpers for writing a plugin:
 
 ```toml

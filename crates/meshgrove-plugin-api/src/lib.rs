@@ -6,6 +6,10 @@
 //! This crate is MIT OR Apache-2.0 (Meshgrove itself is GPL-3.0-or-later): plugins built on it
 //! may use any license. With the feature `guest` it also brings the bindings and helpers for
 //! writing a plugin in Rust ([`guest`]).
+//!
+//! How a plugin's panel should look and behave, so that every plugin feels like one program
+//! (AI agents: read it before you design a panel): `docs/plugin-design.md` in the Meshgrove
+//! repository, <https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/plugin-design.md>.
 
 #[cfg(feature = "guest")]
 extern crate self as meshgrove_plugin_api;

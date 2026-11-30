@@ -183,6 +183,7 @@ app is not notarized: on the first start, right-click it and choose *Open*, or r
 - [Privacy and safety](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.md#privacy-and-safety)
 - [Troubleshooting and FAQ](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.md#troubleshooting-and-faq)
 - [Plugins](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/plugins.md): installing, granting and writing plugins
+- [Designing a plugin's panel](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/plugin-design.md): how a panel should look and behave, so every plugin feels like one program
 - [Development](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/development.md): building on every system, architecture, tests and roadmap
 - [Release notes](https://github.com/DonDavis-vibe/MeshGrove/releases): what is new in each version
 

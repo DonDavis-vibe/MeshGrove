@@ -23,6 +23,11 @@ panel with a form and a 3D view, a job, two file handlers (one for bytes, one fo
 and bundles: into a folder of their own, beside a library file, and into a folder the user
 chose.
 
+**Designing a panel:** [plugin-design.md](plugin-design.md) says how a panel should look and
+behave (the model on the left, steps on the right, one button at the bottom right, tidy rows),
+so that every plugin feels like one program. AI agents building a plugin: read it before you
+design the panel.
+
 What is marked **from 0.9.0** needs Meshgrove 0.9.0 (plugin API 0.2) or newer, what is marked
 **from 0.12.0** Meshgrove 0.12.0 (plugin API 0.3); see [API versions](#api-versions) for what an
 older Meshgrove does with it.
@@ -485,6 +490,8 @@ the review. Meshgrove 0.8.1 and older do not send this event, so a panel must ke
 without it.
 
 ## Panels
+
+How a panel should look: [Designing a plugin's panel](plugin-design.md).
 
 A panel is Elm-like:
 
