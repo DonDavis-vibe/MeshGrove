@@ -165,11 +165,7 @@ impl Guest for HelloBox {
             permissions: vec![Permission::AiTools, Permission::Bundles, Permission::LibraryRead],
             panels: vec![PanelDef { id: "box".into(), title: "Hello Box".into() }],
             file_types: vec![
-                FileType {
-                    pattern: "*.box.json".into(),
-                    description: "A saved box".into(),
-                    ..FileType::default()
-                },
+                FileType { pattern: "*.box.json".into(), description: "A saved box".into(), ..FileType::default() },
                 // Library ids instead of bytes: one model or a whole selection, opened in the panel.
                 FileType {
                     pattern: "*.stl".into(),
@@ -274,7 +270,8 @@ impl Guest for HelloBox {
             // What `library.describe` says of a reference (an id, a path, a part's token).
             #[cfg(feature = "test-hooks")]
             "describe" => {
-                let reference = serde_json::from_str::<serde_json::Value>(&args)?["id"].as_str().unwrap_or_default().to_owned();
+                let reference =
+                    serde_json::from_str::<serde_json::Value>(&args)?["id"].as_str().unwrap_or_default().to_owned();
                 let facts = library::describe(&reference).map_err(PluginError::Denied)?;
                 Ok(guest::tool_output(&serde_json::from_str::<serde_json::Value>(&facts)?, None))
             }
@@ -322,8 +319,7 @@ impl Guest for HelloBox {
                 if let Some(id) = &extra.around {
                     guest::host::progress(0.2, "measuring the model");
                     let (size, _) = measure(id)?;
-                    (spec.width, spec.depth, spec.height) =
-                        (size[0] + 4.0, size[1] + 4.0, size[2] + 4.0);
+                    (spec.width, spec.depth, spec.height) = (size[0] + 4.0, size[1] + 4.0, size[2] + 4.0);
                 }
                 let rel = spec.write()?;
                 guest::host::progress(1.0, "done");
@@ -332,7 +328,8 @@ impl Guest for HelloBox {
             // A job reads the files the user opened with its panel, as the panel does.
             #[cfg(feature = "test-hooks")]
             "measure" => {
-                let id = serde_json::from_str::<serde_json::Value>(&params)?["id"].as_str().unwrap_or_default().to_owned();
+                let id =
+                    serde_json::from_str::<serde_json::Value>(&params)?["id"].as_str().unwrap_or_default().to_owned();
                 let (size, _) = measure(&id)?;
                 Ok(guest::json(&json!({"size_mm": size})))
             }
@@ -427,6 +424,9 @@ impl GuestPanel for BoxPanel {
                     revision: s.tint_revision,
                     palette: vec!["#00000000".into(), "#ff8000".into()],
                 }),
+                tools: Vec::new(),
+                caption: None,
+                fit_model: false,
             },
             Node::row(vec![
                 Node::Label {
@@ -550,7 +550,9 @@ impl GuestPanel for BoxPanel {
                     s.revision += 1;
                     match ids.len() {
                         1 => Vec::new(),
-                        n => vec![Effect::Toast { text: format!("{n} files: sized for the first"), level: Level::Info }],
+                        n => {
+                            vec![Effect::Toast { text: format!("{n} files: sized for the first"), level: Level::Info }]
+                        }
                     }
                 }
                 Some((_, Err(e))) => vec![Effect::Toast { text: message(&e), level: Level::Error }],
