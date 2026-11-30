@@ -545,8 +545,8 @@ impl Draw<'_> {
                     self.events.push(Event::Click { id: id.clone() });
                 }
             }
-            Node::TextInput { id, value, hint, multiline, enabled } => {
-                self.text_input(ui, id, value, hint.as_deref(), *multiline, *enabled);
+            Node::TextInput { id, value, hint, multiline, enabled, live } => {
+                self.text_input(ui, id, value, hint.as_deref(), (*multiline, *enabled, *live));
             }
             Node::NumberInput { id, value, min, max, step, unit, decimals, enabled } => {
                 self.number(ui, id, *value, (*min, *max, *step), *unit, *decimals, *enabled);
@@ -908,7 +908,9 @@ impl Draw<'_> {
         }
     }
 
-    fn text_input(&mut self, ui: &mut Ui, id: &str, value: &str, hint: Option<&str>, multiline: bool, enabled: bool) {
+    /// A text field; `how` is (multiline, enabled, live).
+    fn text_input(&mut self, ui: &mut Ui, id: &str, value: &str, hint: Option<&str>, how: (bool, bool, bool)) {
+        let (multiline, enabled, live) = how;
         let mut text = self.pending_str(id).unwrap_or_else(|| value.to_owned());
         let hint = hint.unwrap_or_default();
         let form_width = self.field;
@@ -932,10 +934,15 @@ impl Draw<'_> {
         }
         if r.changed() {
             self.state.pending.insert(id.to_owned(), json!(text));
+            // A live field tells every keystroke, also the one that empties it.
+            if live {
+                self.events.push(changed(id, json!(text)));
+                return;
+            }
         }
         // Sent when the user is done: Enter or leaving the field.
         let done = r.lost_focus() || (!multiline && r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-        if done && text != value {
+        if done && text != value && !live {
             self.events.push(changed(id, json!(text)));
         }
     }
@@ -1576,6 +1583,34 @@ mod tests {
         let mut out = Vec::new();
         shapes.iter().for_each(|s| walk(&s.shape, &mut out));
         out
+    }
+
+    /// A live text field (a search) tells every keystroke, also the one that empties it; a
+    /// plain one waits for Enter.
+    #[test]
+    fn a_live_field_tells_every_keystroke() {
+        let typed = |live: bool| {
+            let json = serde_json::json!({"v": 1, "root": {"type": "text_input", "id": "search", "value": "",
+                "live": live}});
+            let view: View = serde_json::from_value(json).unwrap();
+            let at = egui::pos2(20.0, 17.0);
+            drive(&view, 400.0, |_| {
+                vec![
+                    vec![egui::Event::PointerMoved(at), button(at, true)],
+                    vec![button(at, false)],
+                    Vec::new(),
+                    vec![egui::Event::Text("b".into())],
+                    vec![egui::Event::Text("r".into())],
+                    vec![key(egui::Key::Backspace)],
+                    vec![key(egui::Key::Backspace)],
+                    Vec::new(),
+                ]
+            })
+            .0
+        };
+        let said = |text: &str| Event::Changed { id: "search".into(), value: json!(text) };
+        assert_eq!(typed(true), [said("b"), said("br"), said("b"), said("")]);
+        assert_eq!(typed(false), [], "nothing until Enter (and it ends as it began)");
     }
 
     /// A number field with a minimum, typed into: nothing while typing (no clamping to 42 after

@@ -157,6 +157,11 @@ pub enum Node {
         multiline: bool,
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         enabled: bool,
+        /// [`Event::Changed`] on every keystroke (a search that follows the typing), not only when
+        /// the user is done (Enter or leaving the field). From Meshgrove 0.15.0; older ones send
+        /// it when done.
+        #[serde(default, skip_serializing_if = "is_false")]
+        live: bool,
     },
     /// A number; with `unit` Mm Meshgrove shows it in the user's units (mm or inches) but always
     /// reports millimetres.
@@ -936,7 +941,7 @@ impl Node {
     }
 
     pub fn text_input(id: impl Into<String>, value: impl Into<String>) -> Node {
-        Node::TextInput { id: id.into(), value: value.into(), hint: None, multiline: false, enabled: true }
+        Node::TextInput { id: id.into(), value: value.into(), hint: None, multiline: false, enabled: true, live: false }
     }
 
     /// Every node in the tree, depth first (this one first).
