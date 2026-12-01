@@ -101,7 +101,7 @@ pub enum Node {
     },
     Separator,
     /// In a `row`: what follows it stands at the row's right edge (a button that ends a line,
-    /// as "Apply"). From Meshgrove 0.15.0; older ones show a placeholder there.
+    /// as "Apply"). From API 0.4 (Meshgrove 0.15.0); older ones show a placeholder there.
     Spacer,
     /// A picture: PNG or JPEG, base64. With an `id` it can be clicked, for a gallery to pick
     /// from.
@@ -121,8 +121,8 @@ pub enum Node {
         #[serde(default, skip_serializing_if = "is_false")]
         selected: bool,
         /// A name under the picture, as wide as it (shortened with … when longer, the whole on
-        /// hover): tiles of a gallery keep one width. From Meshgrove 0.15.0; older ones show
-        /// the picture alone.
+        /// hover): tiles of a gallery keep one width. From API 0.4 (Meshgrove 0.15.0); older
+        /// ones show the picture alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caption: Option<String>,
     },
@@ -158,8 +158,8 @@ pub enum Node {
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         enabled: bool,
         /// [`Event::Changed`] on every keystroke (a search that follows the typing), not only when
-        /// the user is done (Enter or leaving the field). From Meshgrove 0.15.0; older ones send
-        /// it when done.
+        /// the user is done (Enter or leaving the field). From API 0.4 (Meshgrove 0.15.0); older
+        /// ones send it when done.
         #[serde(default, skip_serializing_if = "is_false")]
         live: bool,
     },
@@ -262,23 +262,23 @@ pub enum Node {
         overlay: Option<MeshOverlay>,
         /// The plugin's tools for this view, drawn over its top-left corner (rows of buttons,
         /// radios, sliders: one node per line); Meshgrove's own buttons move to the top right.
-        /// From Meshgrove 0.15.0; older ones leave them out.
+        /// From API 0.4 (Meshgrove 0.15.0); older ones leave them out.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tools: Vec<Node>,
         /// A line of text in the view's bottom-left corner, as how the tool in hand works.
-        /// From Meshgrove 0.15.0.
+        /// From API 0.4 (Meshgrove 0.15.0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caption: Option<String>,
         /// The camera fits the model alone; the frame stays as lines round it, running out of
         /// the picture where it is much larger (a small box in a large build volume). From
-        /// Meshgrove 0.15.0; older ones keep model and frame in the picture.
+        /// API 0.4 (Meshgrove 0.15.0); older ones keep model and frame in the picture.
         #[serde(default, skip_serializing_if = "is_false")]
         fit_model: bool,
         /// Sizes drawn on the model as in a drawing: extension lines from its edges, a line with
         /// arrows, the number in the middle, coloured by axis. Meshgrove puts each on an edge
         /// that faces the camera; a click on an editable one lets the user type a new size,
         /// sent as [`Event::Changed`] with the dimension's id and the size in millimetres. From
-        /// Meshgrove 0.15.0; older ones leave them out.
+        /// API 0.4 (Meshgrove 0.15.0); older ones leave them out.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dimensions: Vec<MeshDimension>,
     },
@@ -286,8 +286,8 @@ pub enum Node {
     /// gallery: when `revision` changes it asks `panel.mesh(key)` anew (a key a
     /// [`Node::MeshView`] shows too is asked for once). Drawn as a tile like a captioned
     /// [`Node::Image`]: a box round the picture, `caption` and `detail` under it, clickable with
-    /// an `id`, framed when `selected`. For a list of parts. From Meshgrove 0.15.0; older ones
-    /// show a placeholder.
+    /// an `id`, framed when `selected`. For a list of parts. From API 0.4 (Meshgrove 0.15.0);
+    /// older ones show a placeholder.
     MeshPicture {
         key: String,
         revision: u64,
@@ -1065,8 +1065,8 @@ impl Node {
 mod tests {
     use super::*;
 
-    /// From Meshgrove 0.15.0: pictures of meshes, and a 3D view that fits the model. A view
-    /// without `fit_model` reads as before and writes nothing new.
+    /// From API 0.4 (Meshgrove 0.15.0): pictures of meshes, and a 3D view that fits the model. A
+    /// view without `fit_model` reads as before and writes nothing new.
     #[test]
     fn mesh_pictures_and_fitting_the_model_read_as_documented() {
         let json = serde_json::json!({"type": "mesh_picture", "key": "part:0", "revision": 2, "width": 80.0,

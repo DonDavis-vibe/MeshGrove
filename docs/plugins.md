@@ -29,8 +29,9 @@ so that every plugin feels like one program. AI agents building a plugin: read i
 design the panel.
 
 What is marked **from 0.9.0** needs Meshgrove 0.9.0 (plugin API 0.2) or newer, what is marked
-**from 0.12.0** Meshgrove 0.12.0 (plugin API 0.3); see [API versions](#api-versions) for what an
-older Meshgrove does with it.
+**from 0.12.0** Meshgrove 0.12.0 (plugin API 0.3), what is marked **from 0.15.0** Meshgrove
+0.15.0 (plugin API 0.4); see [API versions](#api-versions) for what an older Meshgrove does
+with it.
 
 ## Contents
 
@@ -802,7 +803,7 @@ The interface has two versions, in `meshgrove_plugin_api`:
 | | Is | Now | Changes |
 |---|---|---|---|
 | `WIT_VERSION` | the WIT package `meshgrove:plugin@…`: the functions a plugin imports and exports, which it is **linked** against | `0.1.0` | not within 0.x |
-| `API_VERSION` | the JSON shapes: manifest, widgets, events, effects, bundles, and what the host functions take | `0.3.0` (Meshgrove 0.12.0) | with new fields and variants |
+| `API_VERSION` | the JSON shapes: manifest, widgets, events, effects, bundles, and what the host functions take | `0.4.0` (Meshgrove 0.15.0) | with new fields and variants |
 
 **The rule: within 0.x nothing is added to the WIT world**, no import and no export. A
 component that imports a function the host lacks does not load at all, so a new function
@@ -815,12 +816,13 @@ API 0.1 (Meshgrove 0.8) runs unchanged on 0.9.0.
 |---|---|---|
 | 0.1 | the first | 0.8.0 – 0.8.3 |
 | 0.2 | everything marked "from 0.9.0" in this document | 0.9.0 – 0.10.0 |
-| 0.3 | `pick_folder`, `FolderPicked`, `Bundle.target` ("from 0.12.0") | 0.12.0 |
+| 0.3 | `pick_folder`, `FolderPicked`, `Bundle.target` ("from 0.12.0") | 0.12.0 – 0.14.x |
+| 0.4 | forms that line up, `spacer`, captioned pictures, `mesh_picture`, a `mesh_view`'s `tools`, `caption`, `fit_model` and `dimensions`, live text fields ("from 0.15.0") | 0.15.0 |
 
 **What Meshgrove checks.** The plugin's manifest names the API it was built for (`api`). It
 runs when that is **the same major version and a minor version no newer than Meshgrove's**:
 
-- A Meshgrove with API 0.3 runs plugins built for 0.1 and 0.2.
+- A Meshgrove with API 0.4 runs plugins built for 0.1 to 0.3.
 - A plugin built for a newer minor version is refused with "built for plugin API 0.2.0, newer
   than this Meshgrove's 0.1.0: update Meshgrove". A plugin that uses anything from 0.9.0 should
   say `api: "0.2.0"`, which `API_VERSION` of the crate it was built with does by itself.
@@ -829,6 +831,11 @@ runs when that is **the same major version and a minor version no newer than Mes
   which API Meshgrove speaks. Send `pick_folder` only when that is 0.3 or newer; a Meshgrove
   0.9 or 0.10 would skip the effect and ignore a bundle's `target` (the files would land in
   the import library).
+- A panel laid out for what is new in 0.15.0 (a scroll that takes the room left with a bar of
+  buttons under it, the tools over its 3D view) loses that bar on an older Meshgrove, where such
+  a scroll takes the rest of the pane. Such a plugin says `api: "0.4.0"` (the crate's own
+  `API_VERSION`), and an older Meshgrove refuses it with "update Meshgrove" instead of showing a
+  panel the user cannot finish.
 - One built for another major version is refused, with a message saying which Meshgrove it
   needs.
 

@@ -988,21 +988,21 @@ fn a_plugin_built_for_api_0_1_still_runs() {
     assert!(matches!(effects.as_slice(), [Effect::OpenPanel { .. }]), "{effects:?}");
 }
 
-/// The manifest names the API of the JSON shapes: a host one minor version on (0.3) still loads
-/// hello-box (0.2); one of the version before (0.1, Meshgrove 0.8) asks for an update, and a
-/// host of another major version says which Meshgrove the plugin needs.
+/// The manifest names the API of the JSON shapes: a host one minor version on (0.5) still loads
+/// hello-box (0.4); one of the version before (0.3, Meshgrove 0.12 to 0.14) asks for an update,
+/// and a host of another major version says which Meshgrove the plugin needs.
 #[test]
 fn the_manifests_api_decides_not_the_worlds() {
     let Some(bytes) = wasm() else { return };
     let base = tempfile::tempdir().unwrap();
-    let later = load(&bytes, Settings { host_api: "0.4.0".into(), ..granted(base.path()) });
+    let later = load(&bytes, Settings { host_api: "0.5.0".into(), ..granted(base.path()) });
     assert!(later.call_tool("make_box", &json!({}), &CancelToken::new()).is_ok());
-    let older = Plugin::from_bytes(&bytes, Settings { host_api: "0.2.0".into(), ..granted(base.path()) });
-    let Err(Error::Load(why)) = older else { panic!("loaded by a 0.2 host") };
-    assert!(why.contains("built for plugin API 0.3.0") && why.contains("update Meshgrove"), "{why}");
+    let older = Plugin::from_bytes(&bytes, Settings { host_api: "0.3.0".into(), ..granted(base.path()) });
+    let Err(Error::Load(why)) = older else { panic!("loaded by a 0.3 host") };
+    assert!(why.contains("built for plugin API 0.4.0") && why.contains("update Meshgrove"), "{why}");
     let other = Plugin::from_bytes(&bytes, Settings { host_api: "1.0.0".into(), ..granted(base.path()) });
     let Err(Error::Load(why)) = other else { panic!("loaded by a 1.0 host") };
-    assert!(why.contains("built for plugin API 0.3.0") && why.contains("an older Meshgrove"), "{why}");
+    assert!(why.contains("built for plugin API 0.4.0") && why.contains("an older Meshgrove"), "{why}");
     // The old plugin on a host that says it is the old one, as on Meshgrove 0.8.
     assert!(Plugin::from_bytes(API_0_1, Settings { host_api: "0.1.0".into(), ..granted(base.path()) }).is_ok());
 }
