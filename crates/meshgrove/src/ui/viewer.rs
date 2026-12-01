@@ -143,6 +143,9 @@ pub struct ModelViewer {
     tools: bool,
     /// They stand in the top right corner: a plugin's tools take the top left.
     tools_right: bool,
+    /// How wide those buttons were when last drawn, so they end at the view's right edge
+    /// (a menu button is wider than its words alone).
+    bar_drawn: f32,
     /// The standard view the 3D mouse's second button showed last.
     preset: usize,
     /// Free orbit: also turn about the view axis and over the poles.
@@ -216,6 +219,7 @@ impl ModelViewer {
             free_orbit: false,
             tools: true,
             tools_right: false,
+            bar_drawn: 0.0,
             bed: None,
             frame: None,
             frame_shown: true,
@@ -900,8 +904,11 @@ impl ModelViewer {
                 .map(|(sign, _)| bar_button_width(ui, sign) + 4.0)
                 .sum();
             let width = if short { signs } else { needed };
+            // What they took when last drawn, once they were; the first frame goes by the words.
+            let width = if self.bar_drawn > 0.0 { self.bar_drawn } else { width };
             ui.add_space((bar.width() - width).max(0.0));
         }
+        let start = ui.cursor().min.x;
         let label = |index: usize, sign: &str| if short { sign.to_owned() } else { words[index].1.clone() };
         let views = super::menus::button(ui, &label(0, "🎥 ▾"), |ui| {
             for &(key, az, el) in PRESETS {
@@ -937,6 +944,12 @@ impl ModelViewer {
         let picture = bar_button_if(ui, &label(4, "📷"), !saving, false).on_hover_text(t!("viewer.picture_hint"));
         if picture.clicked() {
             message = self.save_picture(rs, renderer, mesh, rect.size()).err();
+        }
+        let drawn = picture.rect.right() - start;
+        if (drawn - self.bar_drawn).abs() > 0.5 {
+            // Stand right from the next frame on.
+            self.bar_drawn = drawn;
+            ui.ctx().request_repaint();
         }
         message
     }

@@ -370,7 +370,8 @@ pub fn show(
             state.editing = None;
         } else if enter || tab {
             if let (Some(v), Some([lo, hi])) = (value, d.edit) {
-                let v = v.clamp(lo, hi);
+                // Not `clamp`, which panics on a reversed range: plugin data never crashes the host.
+                let v = v.max(lo.min(hi)).min(hi.max(lo));
                 if (v - d.value).abs() > 1e-9 {
                     typed.push((d.id.clone(), v));
                 }
@@ -578,5 +579,13 @@ mod tests {
         let mut state = DimensionsUi::default();
         assert!(frames(&dims, &mut state, click(pos2(300.0, 366.0))).is_empty());
         assert!(state.editing.is_none());
+        // A plugin's reversed range does not crash the host: it keeps the size in it all the same.
+        let reversed = vec![Dimension { edit: Some([400.0, 20.0]), ..boxed(0) }];
+        let mut state = DimensionsUi::default();
+        let mut steps = click(label);
+        steps.push(vec![egui::Event::Text("5".into())]);
+        steps.push(key(Key::Enter));
+        steps.push(vec![]);
+        assert_eq!(frames(&reversed, &mut state, steps), vec![("w".to_owned(), 20.0)]);
     }
 }

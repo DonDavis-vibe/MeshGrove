@@ -855,3 +855,11 @@ effects, as hello-box does, and never `unwrap()` the parse: a panic ends the pan
 ```rust
 let Ok(event) = serde_json::from_str::<Event>(&event) else { return guest::effects(&[]) };
 ```
+
+**Moving a Rust plugin to a newer `meshgrove-plugin-api`.** New fields on existing nodes are
+optional in the JSON, but a Rust struct literal has to name every field, so it stops compiling
+(E0063). API 0.4 adds `live` to `text_input`, `caption` to `image`, and `tools`, `caption`,
+`fit_model` and `dimensions` to `mesh_view`. Build those nodes with the shorthands
+`Node::text_input`, `Node::image` and `Node::mesh_view` and set what you need afterwards
+(`if let Node::MeshView { fit_model, .. } = &mut view { *fit_model = true }`): they keep
+compiling when a field is added. Nothing changes for a plugin that keeps the older crate.

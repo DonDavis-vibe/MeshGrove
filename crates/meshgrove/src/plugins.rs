@@ -225,27 +225,7 @@ impl PanelMesh {
     /// Shows the space the model is meant to fit, given in the plugin's coordinates.
     /// The plugin's sizes on the model, moved into the viewer's recentred coordinates.
     pub fn set_dimensions(&mut self, dimensions: &[meshgrove_plugin_api::ui::MeshDimension]) {
-        use meshgrove_plugin_api::ui::Axis;
-        let dims = dimensions
-            .iter()
-            .map(|d| {
-                let [min, max] = d.bounds.map(glam::Vec3::from);
-                crate::ui::dimensions::Dimension {
-                    id: d.id.clone(),
-                    min: min.min(max) - self.centre,
-                    max: min.max(max) - self.centre,
-                    axis: match d.axis {
-                        Axis::X => 0,
-                        Axis::Y => 1,
-                        Axis::Z => 2,
-                    },
-                    value: d.value,
-                    decimals: d.decimals.unwrap_or(1),
-                    edit: d.edit,
-                    dashed: d.dashed,
-                }
-            })
-            .collect();
+        let dims = dimensions.iter().filter_map(|d| dimension(d, self.centre)).collect();
         self.viewer.set_dimensions(dims);
     }
 
@@ -1093,11 +1073,65 @@ fn work(
     }
 }
 
+/// A plugin's size on the model as the viewer draws it, in the mesh's recentred coordinates.
+/// Plugin data never crashes the host: a size with bounds or value that are not numbers is left
+/// out, a reversed edit range is turned round, and one that is not a number is dropped (the
+/// size is then shown only).
+fn dimension(
+    d: &meshgrove_plugin_api::ui::MeshDimension,
+    centre: glam::Vec3,
+) -> Option<crate::ui::dimensions::Dimension> {
+    use meshgrove_plugin_api::ui::Axis;
+    let finite = d.value.is_finite() && d.bounds.iter().flatten().all(|v| v.is_finite());
+    if !finite {
+        return None;
+    }
+    let [min, max] = d.bounds.map(glam::Vec3::from);
+    let edit = d.edit.filter(|r| r.iter().all(|v| v.is_finite())).map(|[a, b]| [a.min(b), a.max(b)]);
+    Some(crate::ui::dimensions::Dimension {
+        id: d.id.clone(),
+        min: min.min(max) - centre,
+        max: min.max(max) - centre,
+        axis: match d.axis {
+            Axis::X => 0,
+            Axis::Y => 1,
+            Axis::Z => 2,
+        },
+        value: d.value,
+        decimals: d.decimals.unwrap_or(1),
+        edit,
+        dashed: d.dashed,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use meshgrove_plugin_api::{Bundle, MeshData};
     use meshgrove_plugins::Staging;
+
+    /// A plugin's sizes never crash the host: a reversed range is turned round, one that is not
+    /// a number makes the size shown only, and a size that is not a number is left out.
+    #[test]
+    fn a_plugins_sizes_are_made_safe() {
+        use meshgrove_plugin_api::ui::{Axis, MeshDimension};
+        let size = |edit: Option<[f64; 2]>, value: f64| MeshDimension {
+            id: "w".into(),
+            bounds: [[0.0, 0.0, 0.0], [10.0, 20.0, 30.0]],
+            axis: Axis::X,
+            value,
+            decimals: None,
+            edit,
+            dashed: false,
+        };
+        let centre = glam::Vec3::new(5.0, 10.0, 15.0);
+        let d = dimension(&size(Some([400.0, 20.0]), 10.0), centre).unwrap();
+        assert_eq!(d.edit, Some([20.0, 400.0]), "turned round");
+        assert_eq!(d.min, glam::Vec3::new(-5.0, -10.0, -15.0));
+        assert_eq!(dimension(&size(Some([f64::NAN, 20.0]), 10.0), centre).unwrap().edit, None);
+        assert_eq!(dimension(&size(Some([0.0, f64::INFINITY]), 10.0), centre).unwrap().edit, None);
+        assert!(dimension(&size(None, f64::NAN), centre).is_none());
+    }
 
     /// The example plugin built for tests (`scripts/build-plugins.sh --test-hooks`), if there is one.
     fn test_plugin() -> Option<Vec<u8>> {

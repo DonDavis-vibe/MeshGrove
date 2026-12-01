@@ -1013,6 +1013,32 @@ impl Node {
         Node::TextInput { id: id.into(), value: value.into(), hint: None, multiline: false, enabled: true, live: false }
     }
 
+    /// A picture (`data`: base64 PNG) with nothing else set. Build pictures and 3D views with
+    /// these shorthands and set what you need afterwards (`if let Node::Image { width, .. } =
+    /// &mut node`): a struct literal stops compiling when a newer API adds a field.
+    pub fn image(data: impl Into<String>) -> Node {
+        Node::Image { data: data.into(), mime: png(), width: None, alt: None, id: None, selected: false, caption: None }
+    }
+
+    /// A 3D view of the plugin's mesh `key` (asked for anew when `revision` changes), filling
+    /// the room left, with nothing else set; see [`Node::image`].
+    pub fn mesh_view(id: impl Into<String>, key: impl Into<String>, revision: u64) -> Node {
+        Node::MeshView {
+            id: id.into(),
+            key: key.into(),
+            revision,
+            height: None,
+            bed: None,
+            frame: None,
+            paint: None,
+            overlay: None,
+            tools: Vec::new(),
+            caption: None,
+            fit_model: false,
+            dimensions: Vec::new(),
+        }
+    }
+
     /// Every node in the tree, depth first (this one first).
     pub fn walk(&self) -> Vec<&Node> {
         let mut out = vec![self];
@@ -1415,5 +1441,23 @@ mod tests {
             serde_json::from_str(r#"[{"type": "hologram", "depth": 3}, {"type": "toast", "text": "still here"}]"#)
                 .unwrap();
         assert_eq!(effects, [Effect::Unknown, Effect::Toast { text: "still here".into(), level: Level::Info }]);
+    }
+
+    /// The shorthands for pictures and 3D views write only what is set, as a plugin built
+    /// against an older API would.
+    #[test]
+    fn shorthands_write_the_plain_node() {
+        let picture = serde_json::to_value(Node::image("iVBORw0")).unwrap();
+        assert_eq!(picture, serde_json::json!({"type": "image", "data": "iVBORw0", "mime": "image/png"}));
+        let mut view = Node::mesh_view("preview", "box", 3);
+        if let Node::MeshView { fit_model, .. } = &mut view {
+            *fit_model = true;
+        }
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"type": "mesh_view", "id": "preview", "key": "box", "revision": 3, "fit_model": true})
+        );
+        assert_eq!(serde_json::from_value::<Node>(json).unwrap(), view);
     }
 }
