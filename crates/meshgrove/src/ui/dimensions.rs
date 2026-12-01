@@ -503,9 +503,11 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run_ui(raw, |ui| {
+            let mut output = ctx.run_ui(raw, |ui| {
                 typed.extend(show(ui, ui.max_rect(), dims, &placed, state, DisplayUnits::Metric));
             });
+            // No renderer takes the font textures here.
+            output.textures_delta.clear();
         }
         typed
     }
