@@ -16,6 +16,7 @@ use super::net::Progress;
 /// (`MESHGROVE_UPDATE_FEED`), instead of the one this program was built from.
 const SOURCE: &str = "MESHGROVE_UPDATE_SOURCE";
 /// The line `install.sh` writes before it installs: from then on the build is not stopped.
+#[cfg(target_os = "linux")]
 pub const INSTALLING: &str = "==> Installing into";
 /// The script that builds and installs.
 const SCRIPT: &str = "packaging/install.sh";
@@ -50,6 +51,7 @@ fn quoted(text: &str) -> String {
 }
 
 /// The workspace version in `dir/Cargo.toml` (`[workspace.package] version`).
+#[cfg(target_os = "linux")]
 fn version(dir: &Path) -> Result<Version, String> {
     let path = dir.join("Cargo.toml");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -64,6 +66,7 @@ fn version(dir: &Path) -> Result<Version, String> {
 }
 
 /// The last lines of `text` that say something, for an error message.
+#[cfg(target_os = "linux")]
 fn tail(text: &str, lines: usize) -> String {
     let said: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
     said[said.len().saturating_sub(lines)..].join("\n")

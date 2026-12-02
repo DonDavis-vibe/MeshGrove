@@ -23,24 +23,30 @@ use super::net::Progress;
 pub const DECLINED: &str = "the package manager was not allowed to install";
 
 /// PackageKit's error code "not authorized" (`PK_ERROR_ENUM_NOT_AUTHORIZED`).
+#[cfg(any(target_os = "linux", test))]
 const NOT_AUTHORIZED: u32 = 48;
 /// `Finished`'s exit codes (`PkExitEnum`).
+#[cfg(any(target_os = "linux", test))]
 const EXIT_SUCCESS: u32 = 1;
+#[cfg(any(target_os = "linux", test))]
 const EXIT_CANCELLED: u32 = 3;
 
 /// The hints a transaction gets: interactive, so polkit may ask for the password, and the
 /// user's language for the service's messages.
+#[cfg(any(target_os = "linux", test))]
 fn hints(locale: Option<&str>) -> Vec<String> {
     let locale = locale.map(str::trim).filter(|l| !l.is_empty()).unwrap_or("C");
     vec!["interactive=true".to_owned(), format!("locale={locale}")]
 }
 
 /// The user's language as the environment says it (`LC_ALL`, `LC_MESSAGES`, `LANG`).
+#[cfg(target_os = "linux")]
 fn locale() -> Option<String> {
     ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty())
 }
 
 /// What a transaction that ended with `exit` after the `errors` it reported means.
+#[cfg(any(target_os = "linux", test))]
 fn outcome(exit: u32, errors: &[(u32, String)]) -> Result<(), String> {
     if exit == EXIT_SUCCESS && errors.is_empty() {
         return Ok(());

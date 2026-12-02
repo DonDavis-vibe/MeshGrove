@@ -80,6 +80,7 @@ impl Progress {
     }
 
     /// A new stage starts: its progress is not known yet.
+    #[cfg(target_os = "linux")]
     pub fn enter(&self, stage: Stage) {
         self.done.store(0, Ordering::Relaxed);
         self.total.store(0, Ordering::Relaxed);
