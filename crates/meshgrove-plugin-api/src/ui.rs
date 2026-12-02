@@ -100,6 +100,9 @@ pub enum Node {
         text: String,
     },
     Separator,
+    /// In a `row`: what follows it stands at the row's right edge (a button that ends a line,
+    /// as "Apply"). From API 0.4 (Meshgrove 0.15.0); older ones show a placeholder there.
+    Spacer,
     /// A picture: PNG or JPEG, base64. With an `id` it can be clicked, for a gallery to pick
     /// from.
     Image {
@@ -117,6 +120,11 @@ pub enum Node {
         /// From API 0.2.
         #[serde(default, skip_serializing_if = "is_false")]
         selected: bool,
+        /// A name under the picture, as wide as it (shortened with … when longer, the whole on
+        /// hover): tiles of a gallery keep one width. From API 0.4 (Meshgrove 0.15.0); older
+        /// ones show the picture alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
     },
     Notice {
         #[serde(default)]
@@ -149,6 +157,11 @@ pub enum Node {
         multiline: bool,
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         enabled: bool,
+        /// [`Event::Changed`] on every keystroke (a search that follows the typing), not only when
+        /// the user is done (Enter or leaving the field). From API 0.4 (Meshgrove 0.15.0); older
+        /// ones send it when done.
+        #[serde(default, skip_serializing_if = "is_false")]
+        live: bool,
     },
     /// A number; with `unit` Mm Meshgrove shows it in the user's units (mm or inches) but always
     /// reports millimetres.
@@ -247,6 +260,50 @@ pub enum Node {
         /// `panel.mesh(overlay.key)` when the overlay's revision changes. From API 0.2.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         overlay: Option<MeshOverlay>,
+        /// The plugin's tools for this view, drawn over its top-left corner (rows of buttons,
+        /// radios, sliders: one node per line); Meshgrove's own buttons move to the top right.
+        /// From API 0.4 (Meshgrove 0.15.0); older ones leave them out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tools: Vec<Node>,
+        /// A line of text in the view's bottom-left corner, as how the tool in hand works.
+        /// From API 0.4 (Meshgrove 0.15.0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
+        /// The camera fits the model alone; the frame stays as lines round it, running out of
+        /// the picture where it is much larger (a small box in a large build volume). From
+        /// API 0.4 (Meshgrove 0.15.0); older ones keep model and frame in the picture.
+        #[serde(default, skip_serializing_if = "is_false")]
+        fit_model: bool,
+        /// Sizes drawn on the model as in a drawing: extension lines from its edges, a line with
+        /// arrows, the number in the middle, coloured by axis. Meshgrove puts each on an edge
+        /// that faces the camera; a click on an editable one lets the user type a new size,
+        /// sent as [`Event::Changed`] with the dimension's id and the size in millimetres. From
+        /// API 0.4 (Meshgrove 0.15.0); older ones leave them out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dimensions: Vec<MeshDimension>,
+    },
+    /// A small picture of one of the plugin's meshes, as Meshgrove renders models for its
+    /// gallery: when `revision` changes it asks `panel.mesh(key)` anew (a key a
+    /// [`Node::MeshView`] shows too is asked for once). Drawn as a tile like a captioned
+    /// [`Node::Image`]: a box round the picture, `caption` and `detail` under it, clickable with
+    /// an `id`, framed when `selected`. For a list of parts. From API 0.4 (Meshgrove 0.15.0);
+    /// older ones show a placeholder.
+    MeshPicture {
+        key: String,
+        revision: u64,
+        /// The picture's width and height in points (96 when not set).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        selected: bool,
+        /// A name under the picture, shortened with … to its width (the whole on hover).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
+        /// A second, smaller line under the name ("160 g · bed 1").
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
 
     /// A widget this Meshgrove does not know.
@@ -281,11 +338,19 @@ pub struct MeshPaint {
     /// The same for erasing; none: the model's own colour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub erase_tint: Option<String>,
+    /// With [`PaintTool::Click`]: the smooth surface under the pointer lights up before the
+    /// click, so the user sees what a click would pick. The surface is every triangle reached
+    /// from the one under the pointer over edges whose two faces differ by no more than this
+    /// many degrees, each step measured from the face it comes from (as a plugin picks a wall
+    /// up to its sharp edges). Edges with one face, or more than two, end it. None: no light
+    /// (and so for Meshgrove before 0.15.0, which does not know the field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_degrees: Option<f32>,
 }
 
 impl Default for MeshPaint {
     fn default() -> MeshPaint {
-        MeshPaint { tool: PaintTool::Brush, radius_mm: five(), tint: None, erase_tint: None }
+        MeshPaint { tool: PaintTool::Brush, radius_mm: five(), tint: None, erase_tint: None, surface_degrees: None }
     }
 }
 
@@ -320,6 +385,40 @@ pub struct MeshOverlay {
     /// `#rrggbb` or `#rrggbbaa` per class.
     #[serde(default)]
     pub palette: Vec<String>,
+}
+
+/// One size on a [`Node::MeshView`]: how long a box is along one axis.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MeshDimension {
+    /// Names the size in [`Event::Changed`] when the user types a new one.
+    pub id: String,
+    /// The box the size is measured on (its minimum and maximum corner, in the coordinates of
+    /// the triangles), usually the model's outside or the space it fits.
+    pub bounds: [[f32; 3]; 2],
+    /// Which way the size runs.
+    pub axis: Axis,
+    /// The size in millimetres, as the number shows it (in the user's units).
+    pub value: f64,
+    /// Decimals of the number (1 when not set; two more in inches).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u8>,
+    /// The user may type a new size within this range (millimetres); none: shown only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<[f64; 2]>,
+    /// Dashed lines: a second set, as the space the model fits beside the model's own sizes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dashed: bool,
+}
+
+/// An axis of the plugin's coordinates; dimensions are coloured by it (x red, y green, z blue).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    X,
+    Y,
+    Z,
 }
 
 /// A point on a mesh view's triangles, in the plugin's coordinates.
@@ -911,7 +1010,33 @@ impl Node {
     }
 
     pub fn text_input(id: impl Into<String>, value: impl Into<String>) -> Node {
-        Node::TextInput { id: id.into(), value: value.into(), hint: None, multiline: false, enabled: true }
+        Node::TextInput { id: id.into(), value: value.into(), hint: None, multiline: false, enabled: true, live: false }
+    }
+
+    /// A picture (`data`: base64 PNG) with nothing else set. Build pictures and 3D views with
+    /// these shorthands and set what you need afterwards (`if let Node::Image { width, .. } =
+    /// &mut node`): a struct literal stops compiling when a newer API adds a field.
+    pub fn image(data: impl Into<String>) -> Node {
+        Node::Image { data: data.into(), mime: png(), width: None, alt: None, id: None, selected: false, caption: None }
+    }
+
+    /// A 3D view of the plugin's mesh `key` (asked for anew when `revision` changes), filling
+    /// the room left, with nothing else set; see [`Node::image`].
+    pub fn mesh_view(id: impl Into<String>, key: impl Into<String>, revision: u64) -> Node {
+        Node::MeshView {
+            id: id.into(),
+            key: key.into(),
+            revision,
+            height: None,
+            bed: None,
+            frame: None,
+            paint: None,
+            overlay: None,
+            tools: Vec::new(),
+            caption: None,
+            fit_model: false,
+            dimensions: Vec::new(),
+        }
     }
 
     /// Every node in the tree, depth first (this one first).
@@ -926,6 +1051,7 @@ impl Node {
                 Node::Tabs { tabs, .. } => out.extend(tabs.iter().flat_map(|t| &t.children)),
                 Node::Split { first, second, .. } => out.extend([first.as_ref(), second.as_ref()]),
                 Node::Form { rows, .. } => out.extend(rows.iter().map(|r| &r.node)),
+                Node::MeshView { tools, .. } => out.extend(tools),
                 _ => {}
             }
             i += 1;
@@ -955,7 +1081,7 @@ impl Node {
             | Node::MeshView { id, .. } => Some(id),
             Node::GridEditor(g) => Some(&g.id),
             Node::Canvas(c) => Some(&c.id),
-            Node::Image { id, .. } => id.as_deref(),
+            Node::Image { id, .. } | Node::MeshPicture { id, .. } => id.as_deref(),
             _ => None,
         }
     }
@@ -964,6 +1090,67 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// From API 0.4 (Meshgrove 0.15.0): pictures of meshes, and a 3D view that fits the model. A
+    /// view without `fit_model` reads as before and writes nothing new.
+    #[test]
+    fn mesh_pictures_and_fitting_the_model_read_as_documented() {
+        let json = serde_json::json!({"type": "mesh_picture", "key": "part:0", "revision": 2, "width": 80.0,
+            "id": "part", "selected": true, "caption": "Box", "detail": "160 g · bed 1"});
+        let node: Node = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(
+            node,
+            Node::MeshPicture {
+                key: "part:0".into(),
+                revision: 2,
+                width: Some(80.0),
+                id: Some("part".into()),
+                selected: true,
+                caption: Some("Box".into()),
+                detail: Some("160 g · bed 1".into()),
+            }
+        );
+        assert_eq!(serde_json::to_value(&node).unwrap(), json);
+        assert_eq!(node.id(), Some("part"));
+        let plain = serde_json::json!({"type": "mesh_picture", "key": "k", "revision": 1});
+        assert_eq!(serde_json::to_value(serde_json::from_value::<Node>(plain.clone()).unwrap()).unwrap(), plain);
+
+        let old = serde_json::json!({"type": "mesh_view", "id": "v", "key": "k", "revision": 1});
+        let view: Node = serde_json::from_value(old.clone()).unwrap();
+        assert!(matches!(view, Node::MeshView { fit_model: false, .. }));
+        assert_eq!(serde_json::to_value(&view).unwrap(), old);
+        let fitted: Node = serde_json::from_value(
+            serde_json::json!({"type": "mesh_view", "id": "v", "key": "k", "revision": 1, "fit_model": true}),
+        )
+        .unwrap();
+        assert!(matches!(fitted, Node::MeshView { fit_model: true, .. }));
+    }
+
+    /// A dimension as `docs/plugins.md` shows it; a view without any writes none.
+    #[test]
+    fn dimensions_read_as_documented() {
+        let json = serde_json::json!({"type": "mesh_view", "id": "v", "key": "k", "revision": 1, "dimensions": [
+            {"id": "w", "bounds": [[0.0, 0.0, 0.0], [163.5, 113.5, 64.5]], "axis": "x", "value": 163.6,
+             "edit": [20.0, 400.0]},
+            {"id": "frame_w", "bounds": [[-5.0, -5.0, 0.0], [170.0, 120.0, 70.0]], "axis": "z", "value": 70.0,
+             "decimals": 0, "dashed": true}]});
+        let view: Node = serde_json::from_value(json.clone()).unwrap();
+        let Node::MeshView { dimensions, .. } = &view else { panic!() };
+        assert_eq!(
+            dimensions[0],
+            MeshDimension {
+                id: "w".into(),
+                bounds: [[0.0, 0.0, 0.0], [163.5, 113.5, 64.5]],
+                axis: Axis::X,
+                value: 163.6,
+                decimals: None,
+                edit: Some([20.0, 400.0]),
+                dashed: false,
+            }
+        );
+        assert!(dimensions[1].dashed && dimensions[1].axis == Axis::Z && dimensions[1].edit.is_none());
+        assert_eq!(serde_json::to_value(&view).unwrap(), json);
+    }
 
     #[test]
     fn a_bundles_outcome_reads_as_documented() {
@@ -1052,6 +1239,10 @@ mod tests {
                     frame: Some([[0.0, 0.0, 0.0], [84.0, 42.0, 21.0]]),
                     paint: Some(MeshPaint { tool: PaintTool::Triangles, ..MeshPaint::default() }),
                     overlay: Some(MeshOverlay { key: "mask".into(), revision: 2, palette: vec!["#00000000".into()] }),
+                    tools: vec![Node::button("undo", "Undo")],
+                    caption: Some("Click a face".into()),
+                    fit_model: true,
+                    dimensions: Vec::new(),
                 }),
             },
             Node::Canvas(Canvas {
@@ -1118,7 +1309,7 @@ mod tests {
             "paint": {}, "overlay": {"key": "mask", "revision": 4, "palette": ["#00000000", "#ff8000c0"]}}))
         .unwrap();
         let Node::MeshView { paint: Some(paint), overlay: Some(overlay), .. } = &painted else { panic!("{painted:?}") };
-        assert_eq!(*paint, MeshPaint { tool: PaintTool::Brush, radius_mm: 5.0, tint: None, erase_tint: None });
+        assert_eq!(*paint, MeshPaint { tool: PaintTool::Brush, radius_mm: 5.0, ..MeshPaint::default() });
         assert_eq!((overlay.key.as_str(), overlay.revision, overlay.palette.len()), ("mask", 4, 2));
         round_trip(&painted);
         let tool: MeshPaint = serde_json::from_value(json!({"tool": "click", "radius_mm": 2.5})).unwrap();
@@ -1250,5 +1441,23 @@ mod tests {
             serde_json::from_str(r#"[{"type": "hologram", "depth": 3}, {"type": "toast", "text": "still here"}]"#)
                 .unwrap();
         assert_eq!(effects, [Effect::Unknown, Effect::Toast { text: "still here".into(), level: Level::Info }]);
+    }
+
+    /// The shorthands for pictures and 3D views write only what is set, as a plugin built
+    /// against an older API would.
+    #[test]
+    fn shorthands_write_the_plain_node() {
+        let picture = serde_json::to_value(Node::image("iVBORw0")).unwrap();
+        assert_eq!(picture, serde_json::json!({"type": "image", "data": "iVBORw0", "mime": "image/png"}));
+        let mut view = Node::mesh_view("preview", "box", 3);
+        if let Node::MeshView { fit_model, .. } = &mut view {
+            *fit_model = true;
+        }
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"type": "mesh_view", "id": "preview", "key": "box", "revision": 3, "fit_model": true})
+        );
+        assert_eq!(serde_json::from_value::<Node>(json).unwrap(), view);
     }
 }

@@ -510,6 +510,7 @@ impl App {
             return;
         };
         open.upload_meshes(&rs.device, &rs.queue);
+        open.draw_pictures(ui.ctx().pixels_per_point(), rs, renderer);
         if let Some(e) = open.error.clone() {
             ui.colored_label(ui.visuals().error_fg_color, format!("✖ {e}"));
             if crate::ui::settings_kit::bar_button(ui, &t!("plugins.reopen")).clicked() {
@@ -577,8 +578,10 @@ impl App {
         let busy = open.busy;
         let mut painted = Vec::new();
         let meshes = &mut open.meshes;
+        let shown = &mut open.shown_meshes;
         let mut draw_mesh = |ui: &mut Ui, args: MeshViewArgs| {
             let size = egui::vec2(ui.available_width(), args.height);
+            crate::plugins::follow_look(meshes, shown, args.id, args.key);
             let Some(m) = meshes.get_mut(args.key) else {
                 ui.allocate_ui(size, |ui| {
                     ui.centered_and_justified(|ui| crate::ui::loading::mark_sized(ui, 44.0));
@@ -586,7 +589,10 @@ impl App {
                 return;
             };
             m.viewer.set_bed(args.bed);
+            m.viewer.set_tools_right(args.tools_right);
             m.set_frame(args.frame);
+            m.viewer.set_fit_model(args.fit_model);
+            m.set_dimensions(args.dimensions);
             m.viewer.set_paint(args.paint.map(crate::plugin_mesh::paint_mode));
             ui.allocate_ui(size, |ui| {
                 ui.set_min_size(size);
@@ -595,6 +601,12 @@ impl App {
                 }
                 m.viewer.ui(ui, rs, renderer);
             });
+            painted.extend(
+                m.viewer
+                    .take_typed()
+                    .into_iter()
+                    .map(|(id, mm)| meshgrove_plugin_api::ui::Event::Changed { id, value: serde_json::json!(mm) }),
+            );
             let centre = m.centre;
             painted.extend(
                 m.viewer.take_paint(busy).into_iter().map(|out| crate::plugin_mesh::to_event(args.id, centre, out)),

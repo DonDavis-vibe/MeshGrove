@@ -23,9 +23,15 @@ panel with a form and a 3D view, a job, two file handlers (one for bytes, one fo
 and bundles: into a folder of their own, beside a library file, and into a folder the user
 chose.
 
+**Designing a panel:** [plugin-design.md](plugin-design.md) says how a panel should look and
+behave (the model on the left, steps on the right, one button at the bottom right, tidy rows),
+so that every plugin feels like one program. AI agents building a plugin: read it before you
+design the panel.
+
 What is marked **from 0.9.0** needs Meshgrove 0.9.0 (plugin API 0.2) or newer, what is marked
-**from 0.12.0** Meshgrove 0.12.0 (plugin API 0.3); see [API versions](#api-versions) for what an
-older Meshgrove does with it.
+**from 0.12.0** Meshgrove 0.12.0 (plugin API 0.3), what is marked **from 0.15.0** Meshgrove
+0.15.0 (plugin API 0.4); see [API versions](#api-versions) for what an older Meshgrove does
+with it.
 
 ## Contents
 
@@ -486,6 +492,8 @@ without it.
 
 ## Panels
 
+How a panel should look: [Designing a plugin's panel](plugin-design.md).
+
 A panel is Elm-like:
 
 1. `render()` returns a `View { v: 1, root: Node }`.
@@ -518,18 +526,45 @@ plugin's values count: it may correct or refuse them.
 | `column`, `row`, `group` (title, collapsible), `scroll` (max_height), `split` (vertical, ratio; the user can drag the border) | — |
 | `tabs` | `Changed {value: index}` when another tab is picked |
 | `label` (style: body, heading, strong, small, weak, mono), `markdown`, `separator`, `notice` (info, success, warn, error), `progress` (`fraction`; none = busy) | — |
-| `image` (base64 PNG/JPEG, `width`: at most that wide, `alt`: shown on hover) | — ; with an `id` (from 0.9.0) `Click`, like a button. `selected` draws a frame round the one that is chosen: a gallery to pick from. Older versions show the picture and ignore clicks |
+| `spacer` (from 0.15.0) | — in a `row`, what follows it stands at the row's right edge (an "Apply" that ends a line of Back and Next); older versions show a placeholder |
+| `image` (base64 PNG/JPEG, `width`: at most that wide, `alt`: shown on hover) | — ; with an `id` (from 0.9.0) `Click`, like a button. `selected` draws a frame round the one that is chosen: a gallery to pick from. Older versions show the picture and ignore clicks. `caption` (from 0.15.0): a name under the picture, as wide as the picture (shortened with …, the whole on hover), both in a box of their own: the tiles of a gallery keep one size, as in Bingrove's |
 | `button` (primary, enabled) | `Click` |
-| `text_input` | `Changed {value: text}` on Enter or when the field loses focus, not per keystroke |
+| `text_input` (`live` from 0.15.0) | `Changed {value: text}` on Enter or when the field loses focus, not per keystroke; with `live: true` on every keystroke, also the one that empties it (a search that follows the typing; older versions send it when done) |
 | `number_input` (min, max, step, decimals, unit) | `Changed {value: number}` once a typed number is done (Enter, Tab or leaving the field; Escape drops it), or when a drag is let go. With `unit: mm` it shows the user's unit (inches when imperial) but **always sends millimetres** |
 | `slider` | like `number_input` |
 | `checkbox`, `select`, `radio`, `color` (`#rrggbb[aa]`) | `Changed` at once |
 | `form` (rows of label + node; optional `submit` button) | the rows' own events; `Submit {values}` with every input by id |
-| `table` (columns: title, width, numeric; rows: id + cells; selected; max_height) | `TableSelect {row}`; clicking the selected row again sends `row: null`. Columns without a `width` can be dragged wider by the user; a cell cut short shows its whole text on hover |
-| `mesh_view` (key, revision, height, `bed: [x, y]`, `frame: [min, max]`, `paint`, `overlay`) | — the bed is drawn under the model, centred; the frame is the space the model is meant to fit (a drawer, a shelf), drawn in blue round it and kept in the picture; the view's *Frame* button hides it (from 0.9.0; older versions ignore it). With `paint` (from 0.9.0): `MeshStroke` and `MeshPick`, see [Painting on a 3D view](#painting-on-a-3d-view) |
+| `table` (columns: title, width, numeric; rows: id + cells; selected; max_height) | `TableSelect {row}`; clicking the selected row again sends `row: null`. The table fills its width: the last column takes what is left, or, when it has a `width`, the first column without one (from 0.15.0). The other columns without a `width` can be dragged wider by the user; a cell cut short shows its whole text on hover |
+| `mesh_view` (key, revision, height, `bed: [x, y]`, `frame: [min, max]`, `paint`, `overlay`) | — the bed is drawn under the model, centred; the frame is the space the model is meant to fit (a drawer, a shelf), drawn in blue round it and kept in the picture; the view's *Frame* button hides it (from 0.9.0; older versions ignore it). With `paint` (from 0.9.0): `MeshStroke` and `MeshPick`, see [Painting on a 3D view](#painting-on-a-3d-view). With `tools` (from 0.15.0, a list of nodes, one per line) the plugin's own tools stand over the view's top-left corner on a backing, and Meshgrove's buttons move to the top right; `caption` (from 0.15.0) is a line of text in the bottom-left corner, as how the tool in hand works. A new `key` in the same view (a new preview of the model) keeps the camera where the user left it (from 0.15.0). With `fit_model: true` (from 0.15.0) the camera fits the model alone and the frame stays as lines round it, running out of the picture where it is much larger (a small box in a large build volume); older versions keep both in the picture. `dimensions` (from 0.15.0) are sizes drawn on the model as in a drawing, each `{id, bounds: [min, max], axis: "x" \| "y" \| "z", value, decimals?, edit?: [min, max], dashed?}`: extension lines from an edge of the box `bounds` along `axis`, a line with arrows, `value` (mm, shown in the user's units) in the middle, coloured by axis (x red, y green, z blue). Meshgrove puts each on an edge facing the camera, on the side away from the box, and moves it as the camera turns. With `edit` a click on the number turns it into a field: Enter sends `Changed {id, value: mm}` (kept to the range), Esc keeps it, Tab sends it and opens the next. `dashed` for a second set, such as the space the model fits; older versions leave them out |
+| `mesh_picture` (key, revision, `width`: the picture's side, 96 when not set, `id`, `selected`, `caption`, `detail`) | — from 0.15.0: a small picture of one of the plugin's meshes, rendered by Meshgrove as its gallery renders models; when `revision` changes it asks `panel.mesh(key)` anew, once for a key a `mesh_view` shows too (with that view's overlay). Drawn as a tile like a captioned `image`: a box round the picture, `caption` and a smaller `detail` line under it ("160 g · bed 1"), `Click` with an `id`, a frame when `selected`; a loading mark in the same room until the picture is rendered. For a list of parts. Older versions show a placeholder |
 | `grid_editor` | `Grid {change}`, see below |
 | `canvas` | `Canvas {change}` when `interactive`, see below |
 | anything newer | shown as a placeholder |
+
+**Forms line up** (from 0.15.0):
+
+- **One label column per part.** All forms in one part of a panel (the whole panel, or one part
+  of a `split`) share a label column as wide as their longest label, so their fields start at
+  one x. A form may be split into several, with headings between them, and still line up.
+  Labels of hidden tabs count too, so switching tabs moves no field.
+- **Long labels wrap.** The column takes at most 40 % of the width; a longer label wraps in it.
+  Keep labels short and put explanations into a row of their own: a row with an empty label
+  and a `small` label as its node sits right under the field above it.
+- **Fields fill the form.** In a form, text inputs (one line), number inputs, selects, sliders
+  and radios take the whole width the labels leave, so they end at one x and use the room
+  there is. Buttons and labels keep their own widths. Outside a form, fields keep their own
+  widths as before.
+- **Checkboxes one per line.** In a form's row each checkbox starts a line of its own, under
+  the field or the checkbox before it.
+- **Rows of inputs share it.** A `row` in a form that holds only inputs and labels (`259.0`,
+  `×`, `302.8`, `×`, `100.0`) splits the field width among its inputs, so the row ends where the
+  fields above it end. A row with a checkbox or a button, or with inputs too many to fit, keeps
+  the widths of its children and wraps (its one select still fills the field).
+- **Radios fill the field width** with equal segments, when the widest label fits a segment.
+- **A bar below stays in sight.** A part that takes the room left (a `split`, or a `scroll`
+  without `max_height`, also inside a column, group or tab) leaves room for what follows it in
+  its column. So a `column` of a `split` and a `row` of buttons keeps the buttons at the bottom
+  of the panel, and the pages above scroll.
 
 **Signs in labels.** Meshgrove draws text with the fonts it brings (Ubuntu, Noto Emoji, egui's
 icon font and Hack), plus the system's UI font. A sign none of them has shows as an empty box on
@@ -579,7 +614,8 @@ and show colours over it (`overlay`). Meshgrove 0.8 ignores both and shows the m
  "overlay": {"key": "mask", "revision": 9, "palette": ["#00000000", "#ff8000", "#3ba3ff80"]}}
 ```
 
-**`paint`:** `tool`, `radius_mm` (default 5), `tint` and `erase_tint` (`#rrggbb[aa]`).
+**`paint`:** `tool`, `radius_mm` (default 5), `tint` and `erase_tint` (`#rrggbb[aa]`), and
+`surface_degrees` for `click` (from 0.15.0).
 
 | `tool` | The left button | Sends |
 |---|---|---|
@@ -587,6 +623,15 @@ and show colours over it (`overlay`). Meshgrove 0.8 ignores both and shows the m
 | `triangles` | paints the triangles it passes, each once per stroke | `MeshStroke`, one hit per triangle |
 | `drag` | follows the pointer on the surface, nothing tinted | `MeshStroke`, a hit every few pixels |
 | `click` | a click (a press that does not travel) | `MeshPick {hit, shift}`; `hit` is null beside the model |
+
+**Show what a click would pick** (from 0.15.0): with `surface_degrees` on the `click` tool, the
+smooth surface under the pointer lights up before the click (light blue; with Shift held, the
+blue of taking a mark back). The surface is every triangle reached from the one under the pointer
+over edges whose two faces differ by no more than `surface_degrees`, each step measured from the
+face it comes from, so a round wall is followed all the way round; an edge with one face, or
+with more than two, ends it. Corners count as one point when their coordinates are equal. Pick
+the same way on a `MeshPick` and the user marks exactly what lit up. Meshgrove before 0.15.0
+ignores the field: the click works as before, without the light.
 
 The rules, so a stroke never does what the user did not mean:
 
@@ -758,7 +803,7 @@ The interface has two versions, in `meshgrove_plugin_api`:
 | | Is | Now | Changes |
 |---|---|---|---|
 | `WIT_VERSION` | the WIT package `meshgrove:plugin@…`: the functions a plugin imports and exports, which it is **linked** against | `0.1.0` | not within 0.x |
-| `API_VERSION` | the JSON shapes: manifest, widgets, events, effects, bundles, and what the host functions take | `0.3.0` (Meshgrove 0.12.0) | with new fields and variants |
+| `API_VERSION` | the JSON shapes: manifest, widgets, events, effects, bundles, and what the host functions take | `0.4.0` (Meshgrove 0.15.0) | with new fields and variants |
 
 **The rule: within 0.x nothing is added to the WIT world**, no import and no export. A
 component that imports a function the host lacks does not load at all, so a new function
@@ -771,12 +816,13 @@ API 0.1 (Meshgrove 0.8) runs unchanged on 0.9.0.
 |---|---|---|
 | 0.1 | the first | 0.8.0 – 0.8.3 |
 | 0.2 | everything marked "from 0.9.0" in this document | 0.9.0 – 0.10.0 |
-| 0.3 | `pick_folder`, `FolderPicked`, `Bundle.target` ("from 0.12.0") | 0.12.0 |
+| 0.3 | `pick_folder`, `FolderPicked`, `Bundle.target` ("from 0.12.0") | 0.12.0 – 0.14.x |
+| 0.4 | forms that line up, `spacer`, captioned pictures, `mesh_picture`, a `mesh_view`'s `tools`, `caption`, `fit_model` and `dimensions`, live text fields ("from 0.15.0") | 0.15.0 |
 
 **What Meshgrove checks.** The plugin's manifest names the API it was built for (`api`). It
 runs when that is **the same major version and a minor version no newer than Meshgrove's**:
 
-- A Meshgrove with API 0.3 runs plugins built for 0.1 and 0.2.
+- A Meshgrove with API 0.4 runs plugins built for 0.1 to 0.3.
 - A plugin built for a newer minor version is refused with "built for plugin API 0.2.0, newer
   than this Meshgrove's 0.1.0: update Meshgrove". A plugin that uses anything from 0.9.0 should
   say `api: "0.2.0"`, which `API_VERSION` of the crate it was built with does by itself.
@@ -785,6 +831,11 @@ runs when that is **the same major version and a minor version no newer than Mes
   which API Meshgrove speaks. Send `pick_folder` only when that is 0.3 or newer; a Meshgrove
   0.9 or 0.10 would skip the effect and ignore a bundle's `target` (the files would land in
   the import library).
+- A panel laid out for what is new in 0.15.0 (a scroll that takes the room left with a bar of
+  buttons under it, the tools over its 3D view) loses that bar on an older Meshgrove, where such
+  a scroll takes the rest of the pane. Such a plugin says `api: "0.4.0"` (the crate's own
+  `API_VERSION`), and an older Meshgrove refuses it with "update Meshgrove" instead of showing a
+  panel the user cannot finish.
 - One built for another major version is refused, with a message saying which Meshgrove it
   needs.
 
@@ -804,3 +855,11 @@ effects, as hello-box does, and never `unwrap()` the parse: a panic ends the pan
 ```rust
 let Ok(event) = serde_json::from_str::<Event>(&event) else { return guest::effects(&[]) };
 ```
+
+**Moving a Rust plugin to a newer `meshgrove-plugin-api`.** New fields on existing nodes are
+optional in the JSON, but a Rust struct literal has to name every field, so it stops compiling
+(E0063). API 0.4 adds `live` to `text_input`, `caption` to `image`, and `tools`, `caption`,
+`fit_model` and `dimensions` to `mesh_view`. Build those nodes with the shorthands
+`Node::text_input`, `Node::image` and `Node::mesh_view` and set what you need afterwards
+(`if let Node::MeshView { fit_model, .. } = &mut view { *fit_model = true }`): they keep
+compiling when a field is added. Nothing changes for a plugin that keeps the older crate.

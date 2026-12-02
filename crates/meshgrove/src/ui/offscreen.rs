@@ -53,6 +53,11 @@ impl OffscreenView {
         rs.queue.submit([encoder.finish()]);
     }
 
+    /// The texture egui shows, once there is a target.
+    pub fn texture(&self) -> Option<egui::TextureId> {
+        self.target.as_ref().map(|(_, id)| *id)
+    }
+
     pub fn paint(&self, painter: &egui::Painter, rect: egui::Rect) {
         if let Some((_, id)) = &self.target {
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));

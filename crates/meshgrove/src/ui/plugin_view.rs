@@ -36,6 +36,9 @@ pub struct PanelUiState {
     escaped: Option<String>,
     /// Decoded pictures, by a hash of their data.
     textures: HashMap<u64, egui::TextureHandle>,
+    /// The pictures of the plugin's meshes ([`Node::MeshPicture`]), by key, as the host
+    /// rendered them.
+    pub pictures: HashMap<String, egui::TextureId>,
     markdown: CommonMarkCache,
 }
 
@@ -60,6 +63,13 @@ pub struct MeshViewArgs<'a> {
     pub frame: Option<[[f32; 3]; 2]>,
     /// Painting on the model instead of turning it with the left button.
     pub paint: Option<&'a meshgrove_plugin_api::ui::MeshPaint>,
+    /// The plugin brings tools of its own over the view's top-left corner: Meshgrove's buttons
+    /// go to the top right.
+    pub tools_right: bool,
+    /// The camera fits the model alone, not the frame.
+    pub fit_model: bool,
+    /// Sizes drawn on the model.
+    pub dimensions: &'a [meshgrove_plugin_api::ui::MeshDimension],
 }
 
 /// Draws `view`; `meshes` draws the panel's 3D views. Returns what the user did.
@@ -69,20 +79,92 @@ pub fn show(
     state: &mut PanelUiState,
     meshes: &mut dyn FnMut(&mut Ui, MeshViewArgs),
 ) -> Vec<Event> {
-    let mut draw = Draw { state, meshes, events: Vec::new(), units: display_units() };
+    let mut draw = Draw { state, meshes, events: Vec::new(), units: display_units(), labels: 0.0, field: None };
     sc::scope(ui, |ui| {
         // The kit's forms cut their texts short; a panel's texts wrap, as they did.
         ui.style_mut().wrap_mode = None;
+        draw.labels = part_labels(ui, &view.root);
         draw.node(ui, &view.root);
     });
     draw.events
 }
+
+/// Space between a form's labels and its values.
+const FORM_GAP: f32 = 12.0;
+/// The label column takes at most this share of a form's width; longer labels wrap.
+const LABEL_SHARE: f32 = 0.4;
+/// Inputs that share a form's field width in a row get at least this much each; with less they
+/// keep their own widths and the row wraps.
+const SHARE_MIN: f32 = 44.0;
 
 struct Draw<'a> {
     state: &'a mut PanelUiState,
     meshes: &'a mut dyn FnMut(&mut Ui, MeshViewArgs),
     events: Vec<Event>,
     units: DisplayUnits,
+    /// The label column of the forms in the part being drawn: its longest form label.
+    labels: f32,
+    /// The width a field takes while a form's value is drawn; `None` outside forms, where
+    /// fields keep their own widths.
+    field: Option<f32>,
+}
+
+/// A form label's width as it is drawn.
+fn label_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x)
+}
+
+/// The longest label of all forms in one part of a panel (a split's part is a part of its own),
+/// hidden tabs included, so switching tabs moves no field.
+fn part_labels(ui: &Ui, node: &Node) -> f32 {
+    let all = |children: &[Node]| children.iter().map(|c| part_labels(ui, c)).fold(0.0, f32::max);
+    match node {
+        Node::Form { rows, .. } => rows.iter().map(|r| label_width(ui, &r.label)).fold(0.0, f32::max),
+        Node::Column { children } | Node::Row { children } | Node::Scroll { children, .. } => all(children),
+        Node::Group { children, .. } => all(children),
+        Node::Tabs { tabs, .. } => tabs.iter().map(|tab| all(&tab.children)).fold(0.0, f32::max),
+        _ => 0.0,
+    }
+}
+
+/// How a picture is drawn: at most `width` wide, `alt` on hover, clicked as `id`, framed when
+/// `selected`, with `caption` under it.
+struct Picture<'a> {
+    width: Option<f32>,
+    alt: Option<&'a str>,
+    id: Option<&'a str>,
+    selected: bool,
+    caption: Option<&'a str>,
+}
+
+/// A mesh picture's side when the plugin gives none.
+pub const MESH_PICTURE: f32 = 96.0;
+
+/// How wide Meshgrove's own buttons over a 3D view are, as signs, in the top right corner.
+const VIEW_BUTTONS: f32 = 200.0;
+
+/// Whether `node` takes all the room left below it: a split, a scroll or a 3D view without a
+/// height (also inside a column, a group or a tab).
+fn fills(node: &Node) -> bool {
+    match node {
+        Node::Split { .. } | Node::Scroll { max_height: None, .. } | Node::MeshView { height: None, .. } => true,
+        Node::Column { children } | Node::Group { children, .. } => children.iter().any(fills),
+        Node::Tabs { tabs, .. } => tabs.iter().any(|tab| tab.children.iter().any(fills)),
+        _ => false,
+    }
+}
+
+/// An input that takes a form's field width.
+fn is_field(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::TextInput { multiline: false, .. }
+            | Node::NumberInput { .. }
+            | Node::Select { .. }
+            | Node::Slider { .. }
+            | Node::Radio { .. }
+    )
 }
 
 /// Nodes holding others (they keep a scope of their own in a row, for stable ids).
@@ -185,14 +267,17 @@ fn checkbox(ui: &mut Ui, label: &str, on: &mut bool, enabled: bool) -> egui::Res
     }
 }
 
-/// One of a few as the kit's joined buttons; as single buttons that wrap where they are too
-/// wide for one line. The one the user picked, when it is another one.
-fn one_of(ui: &mut Ui, labels: &[&str], current: usize) -> Option<usize> {
+/// One of a few as the kit's joined buttons, `field` wide in a form; as single buttons that
+/// wrap where they are too wide for one line. The one the user picked, when it is another one.
+fn one_of(ui: &mut Ui, labels: &[&str], current: usize, field: Option<f32>) -> Option<usize> {
     let t = Tokens::get();
     let widest = labels.iter().map(|label| sc::ContentWidth::name(ui, label)).fold(0.0, f32::max);
-    let width = (widest + t.space_16) * labels.len() as f32;
+    let needed = (widest + t.space_16) * labels.len() as f32;
+    // In a form the segments share its field width equally, when the widest label fits one.
+    let width = field.filter(|w| *w >= needed).unwrap_or(needed);
     if width <= ui.available_width() {
-        let mut index = current.min(labels.len().saturating_sub(1));
+        // None chosen (a value that is none of them) shows none chosen.
+        let mut index = current;
         let config = sc::Segments { compact: true, ..Default::default() };
         let size = vec2(width, t.control_height);
         let picked = ui
@@ -217,6 +302,53 @@ fn one_of(ui: &mut Ui, labels: &[&str], current: usize) -> Option<usize> {
     picked
 }
 
+/// A number `width` wide in a form, its value at the left as in a text field: egui centres a
+/// number in its button, so the field's frame is drawn here across the whole width and the
+/// number sits in it without a frame of its own. A click on the rest of the field starts typing,
+/// as a click on the number does.
+fn number_in_field(ui: &mut Ui, drag: egui::DragValue<'_>, width: f32, enabled: bool) -> egui::Response {
+    let height = Tokens::get().control_height;
+    let (rect, back) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let frame = ui.painter().add(egui::Shape::Noop);
+    let look = ui.visuals().widgets.clone();
+    let mut inner = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+    let widgets = &mut inner.visuals_mut().widgets;
+    for w in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+        w.bg_fill = Color32::TRANSPARENT;
+        w.weak_bg_fill = Color32::TRANSPARENT;
+        w.bg_stroke = egui::Stroke::NONE;
+        w.expansion = 0.0;
+    }
+    // While it is typed in, the number's text field takes the whole field (it lines its text up
+    // at the left of its layout); otherwise the number is as wide as its text.
+    let editing = ui.memory(|m| m.has_focus(inner.next_auto_id()));
+    let r = inner.add_enabled(enabled, drag.min_size(vec2(if editing { width } else { 0.0 }, height)));
+    if enabled && back.clicked() {
+        ui.memory_mut(|m| m.request_focus(r.id));
+    }
+    let state = if !enabled {
+        &look.noninteractive
+    } else if r.has_focus() || r.dragged() {
+        &look.active
+    } else if r.hovered() || back.hovered() {
+        &look.hovered
+    } else {
+        &look.inactive
+    };
+    let shape = egui::epaint::RectShape::new(
+        rect,
+        state.corner_radius,
+        state.weak_bg_fill,
+        state.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().set(frame, shape);
+    if enabled && back.hovered() && !r.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    r
+}
+
 /// The kit's thin bar of something under way ([`settings_kit::progress`]).
 pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>) {
     settings_kit::progress(ui, fraction);
@@ -225,16 +357,95 @@ pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>) {
 impl Draw<'_> {
     fn children(&mut self, ui: &mut Ui, children: &[Node]) {
         for (i, child) in children.iter().enumerate() {
-            ui.push_id(i, |ui| self.node(ui, child));
+            let rest = &children[i + 1..];
+            if rest.is_empty() || !fills(child) {
+                ui.push_id(i, |ui| self.node(ui, child));
+                continue;
+            }
+            // A part that takes the room left (a split, a scroll without a height) leaves room
+            // for what follows it in the column: as high as that was in the last frame, so a
+            // bar below a scrolling page stays in sight.
+            let key = ui.scope_id().with(("rest", i));
+            let reserved: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(0.0);
+            let spacing = ui.spacing().item_spacing.y;
+            let size = vec2(ui.available_width(), (ui.available_height() - reserved - spacing).max(0.0));
+            ui.push_id(i, |ui| {
+                ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                    ui.set_min_size(size);
+                    self.node(ui, child);
+                });
+            });
+            let top = ui.cursor().top();
+            for (j, sibling) in rest.iter().enumerate() {
+                ui.push_id(i + 1 + j, |ui| self.node(ui, sibling));
+            }
+            let height = (ui.min_rect().bottom() - top).max(0.0);
+            if (height - reserved).abs() > 0.5 {
+                ui.data_mut(|d| d.insert_temp(key, height));
+                ui.ctx().request_repaint();
+            }
+            return;
         }
     }
 
     fn node(&mut self, ui: &mut Ui, node: &Node) {
+        // A form's field width reaches its value's own inputs, through rows and columns; what
+        // lies in a group, a table or a form of its own keeps its widths.
+        let keeps_field = matches!(node, Node::Column { .. } | Node::Row { .. } | Node::Radio { .. });
+        let outer = if is_container(node) && !keeps_field { self.field.take() } else { self.field };
+        self.draw_node(ui, node);
+        self.field = outer;
+    }
+
+    fn draw_node(&mut self, ui: &mut Ui, node: &Node) {
         match node {
             Node::Column { children } => {
                 ui.vertical(|ui| self.children(ui, children));
             }
+            Node::Row { children } if children.iter().any(|c| matches!(c, Node::Spacer)) => {
+                // What comes before the spacer from the left, the rest at the right edge.
+                let at = children.iter().position(|c| matches!(c, Node::Spacer)).unwrap_or(children.len());
+                let field = self.field.take();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = Tokens::get().space_6;
+                    for (i, child) in children[..at].iter().enumerate() {
+                        ui.push_id(i, |ui| self.node(ui, child));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        for (i, child) in children.iter().enumerate().skip(at + 1).rev() {
+                            ui.push_id(i, |ui| self.node(ui, child));
+                        }
+                    });
+                });
+                self.field = field;
+            }
+            Node::Row { children }
+                if self.field.is_some_and(|width| self.row_shares(ui, children, width).is_some()) =>
+            {
+                let width = self.field.unwrap_or_default();
+                let share = self.row_shares(ui, children, width).unwrap_or(width);
+                // The inputs of a form's row share its field width, so a size in three fields
+                // ends where the fields above it end; texts between them keep their widths.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = Tokens::get().space_4;
+                    for (i, child) in children.iter().enumerate() {
+                        self.field = is_field(child).then_some(share);
+                        // Ids as in a row that wraps: a field keeps its focus if the row does.
+                        if is_container(child) {
+                            ui.push_id(i, |ui| self.node(ui, child));
+                        } else {
+                            self.node(ui, child);
+                        }
+                    }
+                });
+            }
             Node::Row { children } => {
+                // A row that does not share a form's field width wraps. Its one input (a select
+                // beside a checkbox) still is as wide as the form's fields; several keep their
+                // own widths.
+                let in_form = self.field.is_some();
+                let single = self.field.filter(|_| children.iter().filter(|c| is_field(c)).count() == 1);
+                self.field = None;
                 ui.horizontal_wrapped(|ui| {
                     // A button too wide for the rest of the line goes to the next one whole. Only
                     // what lies in the row itself wraps: plain widgets go in without a scope of
@@ -242,6 +453,12 @@ impl Draw<'_> {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     ui.spacing_mut().item_spacing.x = Tokens::get().space_6;
                     for (i, child) in children.iter().enumerate() {
+                        // In a form each checkbox has a line of its own: under the field it
+                        // stands beside, and under the checkbox before it.
+                        if in_form && i > 0 && matches!(child, Node::Checkbox { .. }) {
+                            ui.end_row();
+                        }
+                        self.field = if is_field(child) { single } else { None };
                         if is_container(child) {
                             ui.push_id(i, |ui| self.node(ui, child));
                         } else {
@@ -296,11 +513,30 @@ impl Draw<'_> {
             Node::Markdown { text } => {
                 CommonMarkViewer::new().show(ui, &mut self.state.markdown, text);
             }
+            // Only a row gives it a meaning (above); alone it takes no room.
+            Node::Spacer => {}
             Node::Separator => {
                 ui.separator();
             }
-            Node::Image { data, width, alt, id, selected, .. } => {
-                self.image(ui, data, *width, alt.as_deref(), id.as_deref(), *selected);
+            Node::Image { data, width, alt, id, selected, caption, .. } => {
+                let picture = Picture {
+                    width: *width,
+                    alt: alt.as_deref(),
+                    id: id.as_deref(),
+                    selected: *selected,
+                    caption: caption.as_deref(),
+                };
+                self.image(ui, data, picture);
+            }
+            Node::MeshPicture { key, width, id, selected, caption, detail, .. } => {
+                let picture = Picture {
+                    width: *width,
+                    alt: None,
+                    id: id.as_deref(),
+                    selected: *selected,
+                    caption: caption.as_deref(),
+                };
+                self.mesh_picture(ui, key, picture, detail.as_deref());
             }
             Node::Notice { level, text } => {
                 let (ink, tone, sign) = level_look(*level);
@@ -329,8 +565,8 @@ impl Draw<'_> {
                     self.events.push(Event::Click { id: id.clone() });
                 }
             }
-            Node::TextInput { id, value, hint, multiline, enabled } => {
-                self.text_input(ui, id, value, hint.as_deref(), *multiline, *enabled);
+            Node::TextInput { id, value, hint, multiline, enabled, live } => {
+                self.text_input(ui, id, value, hint.as_deref(), (*multiline, *enabled, *live));
             }
             Node::NumberInput { id, value, min, max, step, unit, decimals, enabled } => {
                 self.number(ui, id, *value, (*min, *max, *step), *unit, *decimals, *enabled);
@@ -343,7 +579,7 @@ impl Draw<'_> {
                     format: slider_format(*min, *max, *step),
                     ..Default::default()
                 };
-                let width = ui.available_width().clamp(120.0, 260.0);
+                let width = self.field.unwrap_or_else(|| ui.available_width().clamp(120.0, 260.0));
                 let r = settings_kit::fixed_width(ui, width, |ui| {
                     ui.add_enabled_ui(*enabled, |ui| sc::slider(ui, &mut v, *min..=*max, look)).inner
                 });
@@ -361,7 +597,7 @@ impl Draw<'_> {
                 let current = self.pending_str(id).unwrap_or_else(|| selected.clone());
                 let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
                 let at = options.iter().position(|o| o.value == current).unwrap_or(usize::MAX);
-                if let Some(o) = one_of(ui, &labels, at).and_then(|i| options.get(i)) {
+                if let Some(o) = one_of(ui, &labels, at, self.field).and_then(|i| options.get(i)) {
                     self.state.pending.insert(id.clone(), json!(o.value));
                     self.events.push(changed(id, json!(o.value)));
                 }
@@ -395,14 +631,86 @@ impl Draw<'_> {
                 let changes = super::canvas::show(ui, canvas);
                 self.events.extend(changes.into_iter().map(|change| Event::Canvas { id: canvas.id.clone(), change }));
             }
-            Node::MeshView { id, key, height, bed, frame, paint, .. } => {
+            Node::MeshView { id, key, height, bed, frame, paint, tools, caption, fit_model, dimensions, .. } => {
                 let height = height.unwrap_or_else(|| ui.available_height().max(200.0));
-                (self.meshes)(ui, MeshViewArgs { id, key, height, bed: *bed, frame: *frame, paint: paint.as_ref() });
+                let top_left = ui.cursor().min;
+                let tools_right = !tools.is_empty();
+                (self.meshes)(
+                    ui,
+                    MeshViewArgs {
+                        id,
+                        key,
+                        height,
+                        bed: *bed,
+                        frame: *frame,
+                        paint: paint.as_ref(),
+                        tools_right,
+                        fit_model: *fit_model,
+                        dimensions,
+                    },
+                );
+                let rect = Rect::from_min_size(top_left, vec2(ui.available_width().max(ui.min_rect().width()), height));
+                self.over_view(ui, rect, tools, caption.as_deref());
             }
             Node::Unknown => {
                 ui.label(RichText::new(t!("plugins.unknown_widget")).color(Tokens::get().form_dim).italics());
             }
         }
+    }
+
+    /// The width each input of a form's row gets when its inputs share the field `width`: what
+    /// the texts between them ("×", "mm") leave, in equal parts. `None` for a row that holds
+    /// anything else (a checkbox or a button goes to the next line whole when it does not fit,
+    /// and must not squeeze a field instead), without inputs, or when a share would be too
+    /// narrow to read.
+    fn row_shares(&self, ui: &Ui, children: &[Node], width: f32) -> Option<f32> {
+        let t = Tokens::get();
+        let small = |s: &str| {
+            let font = egui::FontId::proportional(t.font_small);
+            ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font, Color32::WHITE).size().x)
+        };
+        let mut inputs = 0usize;
+        let mut rest = 0.0;
+        // The widest number as it is shown: a share narrower than that would make it grow.
+        let mut widest = 0.0f32;
+        for child in children {
+            match child {
+                Node::NumberInput { value, unit, decimals, .. } => {
+                    inputs += 1;
+                    widest = widest.max(self.number_width(ui, *value, *unit, *decimals));
+                }
+                c if is_field(c) => inputs += 1,
+                Node::Label { text, style } => {
+                    rest += if *style == TextStyle::Small { small(text) } else { label_width(ui, text) };
+                }
+                _ => return None,
+            }
+        }
+        if inputs == 0 {
+            return None;
+        }
+        let gaps = t.space_4 * (children.len() - 1) as f32;
+        let share = ((width - rest - gaps) / inputs as f32).floor();
+        (share >= SHARE_MIN.max(widest)).then_some(share)
+    }
+
+    /// How wide a number field is when it fits its text: the value with its unit, and the
+    /// field's padding.
+    fn number_width(&self, ui: &Ui, value: f64, unit: Unit, decimals: Option<u8>) -> f32 {
+        let imperial = unit == Unit::Mm && self.units == DisplayUnits::Imperial;
+        let shown = if imperial { value / 25.4 } else { value };
+        let decimals = usize::from(decimals.unwrap_or(1)) + if imperial { 2 } else { 0 };
+        let suffix = match unit {
+            Unit::Mm if imperial => " in",
+            Unit::Mm => " mm",
+            Unit::Degrees => "°",
+            Unit::Percent => " %",
+            Unit::None => "",
+        };
+        let text = format!("{shown:.decimals$}{suffix}");
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let width = ui.fonts_mut(|f| f.layout_no_wrap(text, font, Color32::WHITE).size().x);
+        width + 2.0 * ui.spacing().button_padding.x + 2.0
     }
 
     fn pending_f64(&self, id: &str) -> Option<f64> {
@@ -428,7 +736,7 @@ impl Draw<'_> {
     fn tabs(&mut self, ui: &mut Ui, id: &str, selected: usize, tabs: &[Tab]) {
         let current = self.state.pending.get(id).and_then(Value::as_u64).map_or(selected, |v| v as usize);
         let labels: Vec<&str> = tabs.iter().map(|tab| tab.label.as_str()).collect();
-        if let Some(i) = one_of(ui, &labels, current) {
+        if let Some(i) = one_of(ui, &labels, current, None) {
             self.state.pending.insert(id.to_owned(), json!(i));
             self.events.push(changed(id, json!(i)));
         }
@@ -439,6 +747,42 @@ impl Draw<'_> {
     }
 
     /// Two parts with a border the user can drag; the share is kept by egui for this split.
+    /// A plugin's tools over the top-left corner of its 3D view, and its caption in the
+    /// bottom-left one, on a backing so they read over the model.
+    fn over_view(&mut self, ui: &mut Ui, rect: Rect, tools: &[Node], caption: Option<&str>) {
+        let t = Tokens::get();
+        let inner = rect.shrink(6.0);
+        let backing = |ui: &Ui| {
+            egui::Frame::new()
+                .fill(ui.visuals().panel_fill.gamma_multiply(0.82))
+                .corner_radius(t.radius_md)
+                .inner_margin(t.space_4)
+        };
+        if !tools.is_empty() {
+            // Room on the right for Meshgrove's own buttons (their signs: views, measuring,
+            // frame, wireframe, picture).
+            let area =
+                Rect::from_min_size(inner.min, vec2((inner.width() - VIEW_BUTTONS).max(120.0), inner.height() * 0.5));
+            let mut child = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min)));
+            let field = self.field.take();
+            child.push_id("tools", |ui| {
+                backing(ui).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = t.space_4;
+                    self.children(ui, tools);
+                });
+            });
+            self.field = field;
+        }
+        if let Some(caption) = caption.filter(|c| !c.is_empty()) {
+            let width = (inner.width() * 0.6).max(120.0);
+            let area = Rect::from_min_max(pos2(inner.min.x, inner.center().y), pos2(inner.min.x + width, inner.max.y));
+            let mut child = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::bottom_up(Align::Min)));
+            backing(&child).show(&mut child, |ui| {
+                ui.add(egui::Label::new(RichText::new(caption).size(t.font_small).color(t.form_dim)).wrap());
+            });
+        }
+    }
+
     fn split(&mut self, ui: &mut Ui, vertical: bool, ratio: f32, first: &Node, second: &Node) {
         const GAP: f32 = 8.0;
         let rect = ui.available_rect_before_wrap();
@@ -478,6 +822,8 @@ impl Draw<'_> {
             ui.painter().vline(handle.center().x, handle.y_range(), stroke);
         }
         for (i, (part, node)) in [(first_rect, first), (second_rect, second)].into_iter().enumerate() {
+            // Each part lines up its own forms.
+            let labels = std::mem::replace(&mut self.labels, part_labels(ui, node));
             let mut child =
                 ui.new_child(UiBuilder::new().id_salt(("part", i)).max_rect(part).layout(Layout::top_down(Align::Min)));
             child.set_clip_rect(part.intersect(ui.clip_rect()));
@@ -493,20 +839,13 @@ impl Draw<'_> {
                     ui.set_max_width(part.width());
                     self.node(ui, node)
                 });
+            self.labels = labels;
         }
         ui.advance_cursor_after_rect(rect);
     }
 
     /// A picture; with an `id` one to click, framed when it is the `selected` one.
-    fn image(
-        &mut self,
-        ui: &mut Ui,
-        data: &str,
-        width: Option<f32>,
-        alt: Option<&str>,
-        id: Option<&str>,
-        selected: bool,
-    ) {
+    fn image(&mut self, ui: &mut Ui, data: &str, picture: Picture) {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -526,55 +865,127 @@ impl Draw<'_> {
                         egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw())
                     });
                 let Some(img) = decoded else {
-                    ui.label(RichText::new(alt.unwrap_or("(?)")).weak());
+                    ui.label(RichText::new(picture.alt.unwrap_or("(?)")).weak());
                     return;
                 };
                 slot.insert(ui.ctx().load_texture(format!("plugin-image-{key}"), img, egui::TextureOptions::LINEAR))
             }
         };
-        let mut image = egui::Image::from_texture(egui::load::SizedTexture::from_handle(texture));
-        image = image.max_width(width.unwrap_or_else(|| ui.available_width()));
-        let r = match id {
-            None => ui.add(image),
-            Some(id) => {
-                // One allocation for picture and frame, so a row of them wraps like buttons do
-                // (a container in a wrapping row does not). The frame is always there, so
-                // choosing a picture moves nothing.
-                const PAD: f32 = 4.0;
-                let tex = texture.size_vec2();
-                // `width` is the picture's; the frame goes round it.
-                let max = width.unwrap_or_else(|| ui.available_width() - 2.0 * PAD).max(1.0);
-                let size = if tex.x > max { tex * (max / tex.x) } else { tex };
-                let (rect, r) = ui.allocate_exact_size(size + vec2(2.0 * PAD, 2.0 * PAD), Sense::click());
-                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-                if ui.is_rect_visible(rect) {
-                    image.paint_at(ui, rect.shrink(PAD));
-                    let stroke = match (selected, r.hovered()) {
-                        (true, _) => egui::Stroke::new(2.0, ui.visuals().selection.bg_fill),
-                        (false, true) => ui.visuals().widgets.hovered.bg_stroke,
-                        (false, false) => egui::Stroke::NONE,
-                    };
-                    ui.painter().rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
-                }
-                if r.clicked() {
-                    self.events.push(Event::Click { id: id.to_owned() });
-                }
-                r
+        let texture = egui::load::SizedTexture::from_handle(texture);
+        if picture.id.is_none() && picture.caption.is_none() {
+            let image = egui::Image::from_texture(texture);
+            let r = ui.add(image.max_width(picture.width.unwrap_or_else(|| ui.available_width())));
+            if let Some(text) = picture.alt {
+                r.on_hover_text(text);
             }
-        };
-        if let Some(alt) = alt {
-            r.on_hover_text(alt);
+            return;
+        }
+        let max = picture.width;
+        self.tile(ui, picture, None, |avail| {
+            let max = max.unwrap_or(avail).max(1.0);
+            let size = if texture.size.x > max { texture.size * (max / texture.size.x) } else { texture.size };
+            (size, Some(texture))
+        });
+    }
+
+    /// A picture of one of the plugin's meshes, as the host rendered it (a loading mark until
+    /// it did), in a tile like a captioned picture.
+    fn mesh_picture(&mut self, ui: &mut Ui, key: &str, picture: Picture, detail: Option<&str>) {
+        let side = picture.width.unwrap_or(MESH_PICTURE).max(8.0);
+        let texture = self.state.pictures.get(key).map(|id| egui::load::SizedTexture::new(*id, vec2(side, side)));
+        self.tile(ui, picture, detail, |_| (vec2(side, side), texture));
+    }
+
+    /// A picture in a frame: clickable as `id`, framed when `selected`; with a `caption` a tile
+    /// of a gallery, a box of its own with the name (and a `detail` line) under the picture.
+    /// `sized` gives the picture's size for the width there is, and its texture (a loading
+    /// mark without one).
+    fn tile(
+        &mut self,
+        ui: &mut Ui,
+        picture: Picture,
+        detail: Option<&str>,
+        sized: impl FnOnce(f32) -> (egui::Vec2, Option<egui::load::SizedTexture>),
+    ) {
+        let Picture { alt, id, selected, caption, .. } = picture;
+        // One allocation for picture and frame, so a row of them wraps like buttons do (a
+        // container in a wrapping row does not). The frame is always there, so choosing a
+        // picture moves nothing.
+        let card = caption.is_some();
+        let pad: f32 = if card { 8.0 } else { 4.0 };
+        let (size, texture) = sized((ui.available_width() - 2.0 * pad).max(1.0));
+        // A caption takes a line under the picture, inside the frame; a detail one more.
+        let t = Tokens::get();
+        let line = |on: bool| if on { t.font_small + t.space_4 } else { 0.0 };
+        let lines = line(caption.is_some()) + line(caption.is_some() && detail.is_some());
+        let sense = if id.is_some() { Sense::click() } else { Sense::hover() };
+        let (rect, r) = ui.allocate_exact_size(size + vec2(2.0 * pad, 2.0 * pad + lines), sense);
+        let r = if id.is_some() { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r };
+        if ui.is_rect_visible(rect) {
+            if card {
+                ui.painter().rect(
+                    rect,
+                    t.radius_md,
+                    t.control_fill,
+                    t.control_border_stroke(t.control_border),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let area = Rect::from_min_size(rect.min + vec2(pad, pad), size);
+            match texture {
+                Some(texture) => egui::Image::from_texture(texture).paint_at(ui, area),
+                None => {
+                    let mut inner = ui.new_child(UiBuilder::new().max_rect(area));
+                    inner.centered_and_justified(|ui| super::loading::mark_sized(ui, (size.x * 0.4).min(32.0)));
+                }
+            }
+            let mut below = area.bottom() + t.space_2;
+            let mut text = |text: &str, font: egui::FontId, ink: Color32| {
+                let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, ink);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(size.x);
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                ui.painter().galley(pos2(area.center().x - galley.size().x / 2.0, below), galley, ink);
+                below += t.font_small + t.space_4;
+            };
+            if let Some(caption) = caption {
+                text(caption, sc::type_face::semibold(t.font_small), t.form_ink);
+                if let Some(detail) = detail {
+                    text(detail, egui::FontId::proportional(t.font_small), t.form_dim);
+                }
+            }
+            let stroke = match (selected, r.hovered()) {
+                (true, _) => egui::Stroke::new(2.0, ui.visuals().selection.bg_fill),
+                (false, true) => ui.visuals().widgets.hovered.bg_stroke,
+                (false, false) => egui::Stroke::NONE,
+            };
+            let corner = if card { t.radius_md.into() } else { egui::CornerRadius::same(4) };
+            ui.painter().rect_stroke(rect, corner, stroke, egui::StrokeKind::Inside);
+        }
+        if let Some(id) = id
+            && r.clicked()
+        {
+            self.events.push(Event::Click { id: id.to_owned() });
+        }
+        let hover = [alt.or(caption), detail].into_iter().flatten().collect::<Vec<_>>().join("\n");
+        if !hover.is_empty() {
+            r.on_hover_text(hover);
         }
     }
 
-    fn text_input(&mut self, ui: &mut Ui, id: &str, value: &str, hint: Option<&str>, multiline: bool, enabled: bool) {
+    /// A text field; `how` is (multiline, enabled, live).
+    fn text_input(&mut self, ui: &mut Ui, id: &str, value: &str, hint: Option<&str>, how: (bool, bool, bool)) {
+        let (multiline, enabled, live) = how;
         let mut text = self.pending_str(id).unwrap_or_else(|| value.to_owned());
         let hint = hint.unwrap_or_default();
+        let form_width = self.field;
         let mut field = |ui: &mut Ui| {
             if multiline {
                 // The kit has one line fields; several lines are egui's in the same fill.
                 let edit = egui::TextEdit::multiline(&mut text).hint_text(hint).desired_width(f32::INFINITY);
                 ui.add(edit.background_color(Tokens::get().input_fill()))
+            } else if let Some(width) = form_width {
+                // In a form: the field width, as its other fields.
+                settings_kit::fixed_width(ui, width, |ui| sc::text_field_reserving(ui, &mut text, hint, 0.0).1)
             } else {
                 sc::text_field_reserving(ui, &mut text, hint, 0.0).1
             }
@@ -587,10 +998,15 @@ impl Draw<'_> {
         }
         if r.changed() {
             self.state.pending.insert(id.to_owned(), json!(text));
+            // A live field tells every keystroke, also the one that empties it.
+            if live {
+                self.events.push(changed(id, json!(text)));
+                return;
+            }
         }
         // Sent when the user is done: Enter or leaving the field.
         let done = r.lost_focus() || (!multiline && r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-        if done && text != value {
+        if done && text != value && !live {
             self.events.push(changed(id, json!(text)));
         }
     }
@@ -627,7 +1043,11 @@ impl Draw<'_> {
         }
         let decimals = decimals.map(usize::from).map(|d| if scale != 1.0 { d + 2 } else { d });
         drag = drag.max_decimals_opt(decimals);
-        let r = ui.add_enabled(enabled, drag);
+        let r = match self.field {
+            // In a form: the field width, as its other fields.
+            Some(width) => number_in_field(ui, drag, width, enabled),
+            None => ui.add_enabled(enabled, drag),
+        };
         // Escape drops the text, but egui takes it a frame later all the same (the field has
         // lost its focus again then, without the key): that change is not the user's.
         if self.state.escaped.as_deref() == Some(id) {
@@ -645,8 +1065,9 @@ impl Draw<'_> {
     fn select(&mut self, ui: &mut Ui, id: &str, options: &[Choice], selected: &str, enabled: bool) {
         let current = self.pending_str(id).unwrap_or_else(|| selected.to_owned());
         let label = options.iter().find(|o| o.value == current).map_or(current.as_str(), |o| o.label.as_str());
-        // No wider than the row: long choices are cut short (the list shows them whole).
-        let width = ui.available_width().clamp(80.0, 240.0);
+        // A form's field width, else no wider than the row: long choices are cut short (the
+        // list shows them whole).
+        let width = self.field.unwrap_or_else(|| ui.available_width().clamp(80.0, 240.0));
         settings_kit::fixed_width(ui, width, |ui| {
             // One line, as in the kit's forms: a long choice is cut short, not wrapped.
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -664,16 +1085,14 @@ impl Draw<'_> {
     }
 
     fn form(&mut self, ui: &mut Ui, id: &str, rows: &[FormRow], submit: Option<&str>) {
-        // The values get what the longest label leaves of the width, and wrap in it: a long
-        // checkbox label must not push the form (and what follows it) out of its part.
-        const GAP: f32 = 12.0;
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let color = ui.visuals().text_color();
-        let labels = rows
-            .iter()
-            .map(|r| ui.fonts_mut(|f| f.layout_no_wrap(r.label.clone(), font.clone(), color).size().x))
-            .fold(0.0, f32::max);
-        let values = ui.available_width() - labels - GAP;
+        // All forms of a part share the label column of their longest label, so their fields
+        // start at one x; a label longer than a share of the width wraps instead of squeezing
+        // the values. The values get what the labels leave, and wrap in it: a long checkbox
+        // label must not push the form (and what follows it) out of its part.
+        let own = rows.iter().map(|r| label_width(ui, &r.label)).fold(0.0, f32::max);
+        let available = ui.available_width();
+        let labels = self.labels.max(own).min(available * LABEL_SHARE).ceil();
+        let values = available - labels - FORM_GAP;
         if values < 100.0 {
             // Too narrow beside each other: each label above its input.
             for (i, row) in rows.iter().enumerate() {
@@ -683,7 +1102,7 @@ impl Draw<'_> {
                 ui.add_space(4.0);
             }
         } else {
-            self.form_grid(ui, id, rows, values);
+            self.form_rows(ui, id, rows, labels, values);
         }
         if let Some(label) = submit
             && action_button(ui, "submit", label, true, false).clicked()
@@ -693,18 +1112,44 @@ impl Draw<'_> {
         }
     }
 
-    fn form_grid(&mut self, ui: &mut Ui, id: &str, rows: &[FormRow], values: f32) {
-        const GAP: f32 = 12.0;
+    /// The rows of a form: the label in a column `labels` wide, centred on the first line of its
+    /// value, and the value in the `values` that are left. Fields in it take that whole width
+    /// ([`Self::field`]), so a text, a number, a choice and a dropdown end at one x and use the
+    /// room there is.
+    fn form_rows(&mut self, ui: &mut Ui, id: &str, rows: &[FormRow], labels: f32, values: f32) {
         let t = Tokens::get();
-        egui::Grid::new(("form", id)).num_columns(2).spacing([GAP, t.form_gap_y]).show(ui, |ui| {
+        let field = values;
+        ui.push_id(("form", id), |ui| {
+            ui.spacing_mut().item_spacing.y = t.form_gap_y;
             for (i, row) in rows.iter().enumerate() {
-                ui.label(RichText::new(row.label.as_str()).color(t.form_ink));
                 ui.push_id(i, |ui| {
-                    ui.set_max_width(values);
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                    self.node(ui, &row.node);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = FORM_GAP;
+                        // No height for an empty label: a hint under a field stays close to it.
+                        let height = if row.label.is_empty() { 0.0 } else { t.control_height };
+                        ui.allocate_ui_with_layout(vec2(labels, height), Layout::left_to_right(Align::Center), |ui| {
+                            ui.set_min_size(vec2(labels, height));
+                            ui.set_max_width(labels);
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            ui.label(RichText::new(row.label.as_str()).color(t.form_ink));
+                        });
+                        // A text as the value of a labelled row stands level with its label,
+                        // as a field would.
+                        let level = height > 0.0 && matches!(row.node, Node::Label { .. });
+                        let layout =
+                            if level { Layout::left_to_right(Align::Center) } else { Layout::top_down(Align::Min) };
+                        ui.allocate_ui_with_layout(vec2(values, height), layout, |ui| {
+                            ui.set_max_width(values);
+                            if level {
+                                ui.set_min_height(height);
+                            }
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            let outer = self.field.replace(field);
+                            self.node(ui, &row.node);
+                            self.field = outer;
+                        });
+                    });
                 });
-                ui.end_row();
             }
         });
     }
@@ -736,17 +1181,26 @@ impl Draw<'_> {
             None => selected.map(str::to_owned),
         };
         let mut table = egui_extras::TableBuilder::new(ui)
-            .id_salt(("table", id))
+            // "fill": widths remembered from before the table filled its width do not count.
+            .id_salt(("table", id, "fill"))
             .striped(true)
             .sense(Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center))
             .max_scroll_height(max_height.unwrap_or(f32::INFINITY));
         // Columns without a width of the plugin's can be dragged wider at their right edge, so
-        // a value cut short can be read whole (or on hover); the last one takes what is left.
+        // a value cut short can be read whole (or on hover). The table fills its width: the last
+        // column takes what is left, or, when the plugin gave the last one a width, the first
+        // column without one does. That one is never resized: egui would keep its width then,
+        // and the table would stop filling a part that grows.
+        let fills = if columns.last().is_some_and(|c| c.width.is_none()) {
+            Some(columns.len() - 1)
+        } else {
+            columns.iter().position(|c| c.width.is_none())
+        };
         for (i, c) in columns.iter().enumerate() {
             table = table.column(match c.width {
                 Some(w) => egui_extras::Column::exact(w),
-                None if i + 1 == columns.len() => egui_extras::Column::remainder(),
+                None if Some(i) == fills => egui_extras::Column::remainder().at_least(40.0),
                 None => egui_extras::Column::auto().at_least(40.0).resizable(true),
             });
         }
@@ -863,8 +1317,17 @@ mod tests {
     /// for each input of `steps`, which sees what the last settling frame drew. The events the
     /// view sent, and what the last frame drew.
     fn drive(view: &View, width: f32, steps: impl FnOnce(&Shapes) -> Vec<Vec<egui::Event>>) -> (Vec<Event>, Shapes) {
+        drive_in(view, width, PanelUiState::default(), steps)
+    }
+
+    /// [`drive`] with what the panel kept (the host's pictures of meshes, say).
+    fn drive_in(
+        view: &View,
+        width: f32,
+        mut state: PanelUiState,
+        steps: impl FnOnce(&Shapes) -> Vec<Vec<egui::Event>>,
+    ) -> (Vec<Event>, Shapes) {
         let ctx = egui::Context::default();
-        let mut state = PanelUiState::default();
         let mut events = Vec::new();
         let mut time = 0.0;
         let mut frame = |input: Vec<egui::Event>, events: &mut Vec<Event>| {
@@ -891,6 +1354,152 @@ mod tests {
             shapes = frame(input, &mut events);
         }
         (events, shapes)
+    }
+
+    /// The rectangles of what can be clicked or dragged after `view` settled in a headless egui
+    /// `width` points wide, top to bottom and left to right.
+    fn controls(view: &View, width: f32) -> Vec<Rect> {
+        let ctx = egui::Context::default();
+        let mut state = PanelUiState::default();
+        for frame in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))),
+                time: Some(f64::from(frame) * 0.05),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                show(ui, view, &mut state, &mut |ui: &mut Ui, args: MeshViewArgs| {
+                    ui.allocate_exact_size(vec2(ui.available_width(), args.height), Sense::hover());
+                });
+            });
+            output.textures_delta.clear();
+        }
+        let height = Tokens::get().control_height;
+        let mut rects: Vec<Rect> = ctx.viewport(|v| {
+            v.prev_pass
+                .widgets
+                .layers()
+                .flat_map(|(_, widgets)| widgets.iter())
+                .filter(|w| w.sense.senses_click() || w.sense.senses_drag())
+                // Fields and buttons, not the panel's scroll areas or the form's rows.
+                .filter(|w| (w.rect.height() - height).abs() < 2.0 && w.rect.width() > 4.0)
+                .map(|w| w.rect)
+                .collect()
+        });
+        rects.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
+        // A widget may register more than one rectangle (a field and its inner text): keep one
+        // per place, the outermost.
+        rects.dedup_by(|a, b| {
+            let same = (a.min - b.min).length() < 0.5;
+            if same {
+                b.max = b.max.max(a.max);
+            }
+            same
+        });
+        rects
+    }
+
+    fn view(root: serde_json::Value) -> View {
+        serde_json::from_value(serde_json::json!({"v": 1, "root": root})).unwrap()
+    }
+
+    fn number(id: &str, value: f64) -> serde_json::Value {
+        serde_json::json!({"type": "number_input", "id": id, "value": value, "unit": "mm", "decimals": 1})
+    }
+
+    fn select(id: &str, label: &str) -> serde_json::Value {
+        serde_json::json!({"type": "select", "id": id, "selected": "a", "options": [{"value": "a", "label": label}]})
+    }
+
+    /// Two forms one after the other, as Bingrove's Project tab is built: one with long labels,
+    /// one with short ones. Every field starts at one x, single fields end at one x, and the
+    /// three fields of a size share that width.
+    #[test]
+    fn the_forms_of_a_part_line_up() {
+        let root = serde_json::json!({"type": "scroll", "children": [
+            {"type": "form", "id": "drawer", "rows": [
+                {"label": "Kind", "node": select("kind", "Drawer insert")},
+                {"label": "Name", "node": {"type": "text_input", "id": "name", "value": "Test"}},
+                {"label": "Edge zone from", "node": number("edge", 10.0)},
+                {"label": "Inside", "node": {"type": "row", "children": [
+                    number("w", 259.0), {"type": "label", "text": "×"}, number("d", 302.8),
+                    {"type": "label", "text": "×"}, number("h", 100.0)]}}]},
+            {"type": "label", "text": "Plate", "style": "strong"},
+            {"type": "form", "id": "plate", "rows": [
+                {"label": "Plate", "node": select("floor", "open frame")},
+                {"label": "Type", "node": {"type": "radio", "id": "t", "selected": "a", "options": [
+                    {"value": "a", "label": "Frame"}, {"value": "b", "label": "Floor"}, {"value": "c", "label": "Magnets"}]}}]}]});
+        let rects = controls(&view(root), 700.0);
+        // Kind, Name, Edge zone, the three sizes, Plate, then the radio's segments.
+        assert!(rects.len() >= 8, "{rects:#?}");
+        let (kind, name, edge, w, d, h, plate) = (rects[0], rects[1], rects[2], rects[3], rects[4], rects[5], rects[6]);
+        let radio = rects[7..].iter().fold(rects[7], |a, b| a.union(*b));
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+        for (what, r) in [("name", name), ("edge", edge), ("width", w), ("plate", plate), ("radio", radio)] {
+            assert!(near(r.min.x, kind.min.x), "{what} starts at {} instead of {}", r.min.x, kind.min.x);
+        }
+        for (what, r) in [("name", name), ("edge", edge), ("plate", plate), ("radio", radio)] {
+            assert!(near(r.max.x, kind.max.x), "{what} ends at {} instead of {}", r.max.x, kind.max.x);
+        }
+        assert!(kind.max.x > 700.0 - 30.0, "the fields use the room there is: {kind:?}");
+        // The sizes: three equal fields on one line, the last one ending where the others end.
+        assert!(near(w.width(), d.width()) && near(d.width(), h.width()), "{w:?} {d:?} {h:?}");
+        assert!(h.max.x <= kind.max.x + 1.0 && h.max.x > kind.max.x - 8.0, "{h:?} vs {kind:?}");
+        assert!(near(w.min.y, d.min.y) && near(d.min.y, h.min.y), "the sizes are on one line");
+    }
+
+    /// A part of its own lines up its own forms; outside a form, fields keep their own widths.
+    #[test]
+    fn a_split_part_has_its_own_label_column_and_loose_fields_keep_their_width() {
+        let long = serde_json::json!({"type": "form", "id": "a", "rows": [
+            {"label": "A rather long label here", "node": number("a", 1.0)}]});
+        let short = serde_json::json!({"type": "form", "id": "b", "rows": [{"label": "B", "node": number("b", 2.0)}]});
+        let root = serde_json::json!({"type": "split", "ratio": 0.5,
+            "first": {"type": "scroll", "children": [long]},
+            "second": {"type": "scroll", "children": [short, number("loose", 3.0)]}});
+        let rects = controls(&view(root), 1000.0);
+        assert_eq!(rects.len(), 3, "{rects:#?}");
+        let (a, b, loose) = (rects[0], rects[1], rects[2]);
+        // The second part's field follows its own short label, not the first part's long one.
+        assert!(b.min.x - 500.0 < a.min.x, "{a:?} {b:?}");
+        assert!(loose.width() < 150.0, "a number outside a form keeps its own width: {loose:?}");
+    }
+
+    /// A split dragged narrow: each field stays within its part, none runs out of it.
+    #[test]
+    fn a_narrow_part_keeps_every_field_inside_it() {
+        for width in [120.0, 180.0, 260.0, 340.0] {
+            let root = serde_json::json!({"type": "scroll", "children": [{"type": "form", "id": "f", "rows": [
+                {"label": "Kind", "node": select("k", "Drawer insert (a long one)")},
+                {"label": "Name", "node": {"type": "text_input", "id": "n", "value": "Test"}},
+                {"label": "Inside", "node": {"type": "row", "children": [
+                    number("w", 259.0), {"type": "label", "text": "×"}, number("d", 302.8)]}},
+                {"label": "Type", "node": {"type": "radio", "id": "t", "selected": "a", "options": [
+                    {"value": "a", "label": "Frame"}, {"value": "b", "label": "Floor"}]}}]}]});
+            let rects = controls(&view(root), width);
+            assert!(!rects.is_empty());
+            for r in &rects {
+                assert!(r.max.x <= width + 1.0, "at {width}: {r:?} runs out of the part");
+            }
+        }
+    }
+
+    /// A very long label wraps in the label column instead of pushing every field aside, and a
+    /// row with too many inputs for one field width keeps them at their own widths.
+    #[test]
+    fn long_labels_wrap_and_crowded_rows_keep_their_widths() {
+        let root = serde_json::json!({"type": "scroll", "children": [{"type": "form", "id": "f", "rows": [
+            {"label": "Count across × deep (0 = as many as fit, the more the merrier)", "node": number("n", 1.0)},
+            {"label": "Short", "node": number("s", 1.0)},
+            {"label": "Many", "node": {"type": "row", "children": [
+                number("a", 1.0), number("b", 2.0), number("c", 3.0), number("d", 4.0), number("e", 5.0), number("f", 6.0)]}}]}]});
+        let width = 500.0;
+        let rects = controls(&view(root), width);
+        let first = rects[0];
+        assert!(first.min.x <= width * LABEL_SHARE + FORM_GAP + 10.0, "the label column is capped: {first:?}");
+        assert!(rects.len() >= 8, "{rects:#?}");
+        // The six small fields stay readable: none is squeezed below the share minimum.
+        assert!(rects[2..].iter().all(|r| r.width() >= 30.0), "{rects:#?}");
     }
 
     fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
@@ -961,6 +1570,80 @@ mod tests {
         out
     }
 
+    /// Tiles with a name under the picture: every tile as wide as its picture, a long name
+    /// shortened, a click on the name picks the tile too.
+    #[test]
+    fn a_picture_carries_its_name_under_it() {
+        let names = ["Bark", "Intersecting circles", "Dots"];
+        let tiles: Vec<serde_json::Value> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                serde_json::json!({"type": "image", "data": picture([60, 60, 60]), "width": 64.0,
+                "id": format!("t{i}"), "caption": name})
+            })
+            .collect();
+        let row = serde_json::json!({"type": "row", "children": tiles});
+        let (_, shapes) = drive(&view(row.clone()), 600.0, |_| Vec::new());
+        let rects = picture_rects(&shapes);
+        assert_eq!(rects.len(), 3);
+        let drawn = texts(&shapes);
+        let bark = drawn.iter().find(|(t, ..)| t == "Bark").expect("the short name whole");
+        assert!(
+            bark.1.top() >= rects[0].bottom() && bark.1.center().x - rects[0].center().x < 1.0,
+            "under it, centred"
+        );
+        let long = drawn.iter().find(|(t, ..)| t.starts_with("Intersecting")).expect("the long name");
+        assert!(long.2 && long.1.width() <= 64.5, "shortened to the picture's width: {long:?}");
+        // The tiles stand one width apart: the long name does not widen its tile.
+        let gaps: Vec<f32> = rects.windows(2).map(|w| w[1].left() - w[0].left()).collect();
+        assert!((gaps[0] - gaps[1]).abs() < 0.5, "{gaps:?}");
+        // A click on the name is a click on the tile.
+        assert_eq!(click_at(&view(row), bark.1.center()), [Event::Click { id: "t0".into() }]);
+    }
+
+    /// Pictures of the plugin's meshes as a strip of parts: a tile each with its name and a
+    /// line under it, a loading mark until the host rendered the picture (in the same room, so
+    /// nothing moves when it comes), clicked like a picture with an id.
+    #[test]
+    fn a_picture_of_a_mesh_is_a_tile_with_its_name_and_a_line() {
+        let row = serde_json::json!({"type": "row", "children": [
+            {"type": "mesh_picture", "key": "box", "revision": 1, "width": 80.0, "id": "part:0",
+             "selected": true, "caption": "Box", "detail": "160 g · bed 1"},
+            {"type": "mesh_picture", "key": "lid", "revision": 1, "width": 80.0, "id": "part:1",
+             "caption": "Lid", "detail": "74 g · bed 1"}]});
+        let view = view(row);
+        let rendered = egui::TextureId::User(7);
+        let state = || {
+            let mut state = PanelUiState::default();
+            state.pictures.insert("box".into(), rendered);
+            state
+        };
+        let (_, shapes) = drive_in(&view, 600.0, state(), |_| Vec::new());
+        let rects = picture_rects(&shapes);
+        assert_eq!(rects.len(), 1, "only the box is rendered yet: {rects:?}");
+        assert!((rects[0].width() - 80.0).abs() < 0.5 && (rects[0].height() - 80.0).abs() < 0.5, "{rects:?}");
+        let drawn = texts(&shapes);
+        let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("{text} drawn")).1;
+        let (name, line) = (at("Box"), at("160 g · bed 1"));
+        assert!(name.top() >= rects[0].bottom() && line.top() >= name.bottom(), "the name, then the line");
+        // The lid's tile waits with a loading mark, as wide as the box's and level with it.
+        let (lid, lid_line) = (at("Lid"), at("74 g · bed 1"));
+        assert!((lid.top() - name.top()).abs() < 0.5 && (lid_line.top() - line.top()).abs() < 0.5);
+        assert!((lid.center().x - name.center().x - (lid_line.center().x - line.center().x)).abs() < 0.5);
+        // Once both are rendered nothing moves.
+        let mut both = state();
+        both.pictures.insert("lid".into(), egui::TextureId::User(8));
+        let (_, after) = drive_in(&view, 600.0, both, |_| Vec::new());
+        let later = picture_rects(&after);
+        assert_eq!(later.len(), 2);
+        assert!(later.iter().any(|r| (r.center().x - lid.center().x).abs() < 0.5), "{later:?} {lid:?}");
+        // A click on the line picks the part too.
+        let click = |p: egui::Pos2| vec![vec![egui::Event::PointerMoved(p), button(p, true)], vec![button(p, false)]];
+        let (events, _) = drive_in(&view, 600.0, state(), |_| click(lid_line.center()));
+        assert_eq!(events, [Event::Click { id: "part:1".into() }]);
+    }
+
     /// A row of pictures in a part of a split wraps at the part's width, as a gallery should;
     /// it does not run off to the right.
     #[test]
@@ -1017,6 +1700,34 @@ mod tests {
         out
     }
 
+    /// A live text field (a search) tells every keystroke, also the one that empties it; a
+    /// plain one waits for Enter.
+    #[test]
+    fn a_live_field_tells_every_keystroke() {
+        let typed = |live: bool| {
+            let json = serde_json::json!({"v": 1, "root": {"type": "text_input", "id": "search", "value": "",
+                "live": live}});
+            let view: View = serde_json::from_value(json).unwrap();
+            let at = egui::pos2(20.0, 17.0);
+            drive(&view, 400.0, |_| {
+                vec![
+                    vec![egui::Event::PointerMoved(at), button(at, true)],
+                    vec![button(at, false)],
+                    Vec::new(),
+                    vec![egui::Event::Text("b".into())],
+                    vec![egui::Event::Text("r".into())],
+                    vec![key(egui::Key::Backspace)],
+                    vec![key(egui::Key::Backspace)],
+                    Vec::new(),
+                ]
+            })
+            .0
+        };
+        let said = |text: &str| Event::Changed { id: "search".into(), value: json!(text) };
+        assert_eq!(typed(true), [said("b"), said("br"), said("b"), said("")]);
+        assert_eq!(typed(false), [], "nothing until Enter (and it ends as it began)");
+    }
+
     /// A number field with a minimum, typed into: nothing while typing (no clamping to 42 after
     /// the "2"), the whole number once on Enter.
     #[test]
@@ -1068,7 +1779,8 @@ mod tests {
         assert!(whole(&shapes), "the whole value on hover: {:?}", texts(&shapes));
 
         let (_, shapes) = drive(&view, 220.0, |shapes| {
-            // The resize line of the sizes column: the second vertical line from the left.
+            // The resize line of the sizes column: the last vertical line (the first column fills
+            // the table and is not resized).
             let mut lines: Vec<f32> = shapes
                 .iter()
                 .filter_map(|s| match &s.shape {
@@ -1079,7 +1791,7 @@ mod tests {
                 })
                 .collect();
             lines.sort_by(f32::total_cmp);
-            let x = lines[1];
+            let x = *lines.last().expect("a resize line");
             let at = |dx: f32| egui::pos2(x + dx, 40.0);
             let mut steps = vec![vec![egui::Event::PointerMoved(at(0.0)), button(at(0.0), true)]];
             steps.extend([10.0, 40.0, 80.0, 120.0].map(|dx| vec![egui::Event::PointerMoved(at(dx))]));
@@ -1151,6 +1863,31 @@ mod tests {
         assert_eq!(click_on(&view, "Dovetails"), [changed("c", serde_json::json!(true))]);
     }
 
+    /// Checkboxes in a form's row each have a line of their own, under the field or the checkbox
+    /// before them, also where there would be room beside it.
+    #[test]
+    fn checkboxes_in_a_form_have_lines_of_their_own_however_wide_it_is() {
+        // Bingrove's Floor (a select and a checkbox) and Mounting (two checkboxes), in a part so
+        // wide that both would fit beside each other.
+        let root = serde_json::json!({"type": "form", "id": "plate", "rows": [
+            {"label": "Floor", "node": {"type": "row", "children": [
+                select("style", "skeleton (pads)"),
+                {"type": "checkbox", "id": "below", "label": "Magnets from below", "checked": false}]}},
+            {"label": "Mounting", "node": {"type": "row", "children": [
+                {"type": "checkbox", "id": "screws", "label": "Screw holes", "checked": true},
+                {"type": "checkbox", "id": "tails", "label": "Dovetails", "checked": true}]}}]});
+        let (_, shapes) = drive(&view(root), 1200.0, |_| Vec::new());
+        let drawn = texts(&shapes);
+        let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("{text}: {drawn:?}")).1;
+        let (select, below) = (at("skeleton (pads)"), at("Magnets from below"));
+        let (screws, tails) = (at("Screw holes"), at("Dovetails"));
+        assert!(below.top() >= select.bottom(), "under the select: {below:?} {select:?}");
+        assert!((below.left() - select.left()).abs() < 20.0, "at the field's start: {below:?} {select:?}");
+        assert!(tails.top() >= screws.bottom(), "under the first checkbox: {tails:?} {screws:?}");
+        // (Text rectangles: "S" and "D" start a pixel apart in their glyphs.)
+        assert!((tails.left() - screws.left()).abs() < 2.0, "one above the other: {tails:?} {screws:?}");
+    }
+
     /// Bingrove's "Floor": a select and a checkbox in a form's row, too narrow for both on one
     /// line. The checkbox goes to the next line whole, greyed out as well as enabled, and its
     /// label stays on one line.
@@ -1192,6 +1929,143 @@ mod tests {
         assert!(hold.height() > 20.0, "the label wraps: {hold:?}");
         let gap = next.top() - hold.bottom();
         assert!(gap < 24.0, "no blank line between the rows: {gap} ({hold:?}, {next:?})");
+    }
+
+    /// A table whose last column has a width of the plugin's (Bingrove's "Bed") still fills the
+    /// width: its first column without a width takes what is left.
+    #[test]
+    fn a_table_with_a_fixed_last_column_fills_its_width() {
+        let width = 600.0;
+        let root = serde_json::json!({"type": "table", "id": "parts",
+            "columns": [{"title": "Part"}, {"title": "mm"}, {"title": "Qty", "width": 36.0, "numeric": true},
+                        {"title": "Bed", "width": 52.0}],
+            "rows": [{"id": "0", "cells": ["baseplate_1A", "212×173×4.7", "1", "fits"]}]});
+        let (_, shapes) = drive(&view(root), width, |_| Vec::new());
+        let drawn = texts(&shapes);
+        let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("{text}: {drawn:?}")).1;
+        // The fixed columns stand at the right edge, the part's name has the room.
+        // (What is left on the right is the scroll bar's room.)
+        assert!(at("Bed").left() > width - 52.0 - 40.0, "Bed at {:?}", at("Bed"));
+        assert!(at("mm").left() > width / 3.0, "the first column takes what is left: mm at {:?}", at("mm"));
+    }
+
+    /// A bar below a long scrolling page, or below a split (as Texgrove's "Apply" bar), stays
+    /// in sight at the bottom; the page scrolls above it.
+    #[test]
+    fn a_bar_below_what_fills_the_rest_stays_in_sight() {
+        let lines: Vec<serde_json::Value> =
+            (0..80).map(|i| serde_json::json!({"type": "label", "text": format!("line {i}")})).collect();
+        let bar = serde_json::json!({"type": "row", "children": [
+            {"type": "label", "text": "what you get"}, {"type": "button", "id": "apply", "label": "Apply"}]});
+        let scroll = serde_json::json!({"type": "scroll", "children": lines});
+        let pages = [
+            serde_json::json!({"type": "column", "children": [scroll.clone(), bar.clone()]}),
+            serde_json::json!({"type": "column", "children": [
+                {"type": "split", "ratio": 0.5, "first": {"type": "label", "text": "preview"},
+                 "second": {"type": "tabs", "id": "t", "selected": 0,
+                            "tabs": [{"label": "Texture", "children": [scroll.clone()]}]}},
+                bar.clone()]}),
+        ];
+        for page in pages {
+            let (_, shapes) = drive(&view(page.clone()), 500.0, |_| Vec::new());
+            let drawn = texts(&shapes);
+            let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).map(|d| d.1);
+            let apply = at("Apply").unwrap_or_else(|| panic!("the bar is drawn: {page}"));
+            assert!(apply.bottom() <= 600.0, "in sight: {apply:?}");
+            assert!(apply.top() > 500.0, "at the bottom: {apply:?}");
+            assert!(at("line 0").is_some_and(|r| r.top() < 100.0), "the page starts at the top");
+        }
+        // A 3D view without a height leaves room for the parts under it, as Boxgrove's strip.
+        let parts = serde_json::json!({"type": "column", "children": [
+            {"type": "mesh_view", "id": "v", "key": "preview", "revision": 1},
+            {"type": "row", "children": [
+                {"type": "mesh_picture", "key": "p0", "revision": 1, "caption": "Box", "detail": "bed 1"},
+                {"type": "mesh_picture", "key": "p1", "revision": 1, "caption": "Lid", "detail": "bed 1"}]}]});
+        let (_, shapes) = drive(&view(parts), 500.0, |_| Vec::new());
+        let lid = texts(&shapes).into_iter().find(|(t, ..)| t == "Lid").expect("the strip is drawn").1;
+        assert!(lid.bottom() <= 600.0 && lid.top() > 400.0, "in sight at the bottom: {lid:?}");
+        // Without anything after it, a scroll still takes the whole height.
+        let (_, shapes) =
+            drive(&view(serde_json::json!({"type": "column", "children": [scroll]})), 500.0, |_| Vec::new());
+        assert!(texts(&shapes).iter().any(|(t, r, ..)| t == "line 30" && r.bottom() > 500.0));
+    }
+
+    /// A text as the value of a labelled form row stands level with its label (a summary).
+    #[test]
+    fn a_text_value_stands_level_with_its_label() {
+        let form = serde_json::json!({"type": "form", "id": "summary", "rows": [
+            {"label": "Model", "node": {"type": "label", "text": "mount.stl"}},
+            {"label": "Where", "node": {"type": "label", "text": "everywhere"}}]});
+        let (_, shapes) = drive(&view(form), 500.0, |_| Vec::new());
+        let drawn = texts(&shapes);
+        let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("{text}")).1;
+        for (label, value) in [("Model", "mount.stl"), ("Where", "everywhere")] {
+            let (l, v) = (at(label).center().y, at(value).center().y);
+            assert!((l - v).abs() < 1.5, "{label} at {l}, {value} at {v}");
+        }
+    }
+
+    /// A row of choices whose value is none of them shows none chosen (a gallery's groups while
+    /// a search looks through all of them), and a click still picks.
+    #[test]
+    fn a_choice_of_none_shows_none_chosen() {
+        let chosen = |selected: &str| {
+            let radio = serde_json::json!({"type": "radio", "id": "group", "selected": selected,
+                "options": [{"value": "a", "label": "Patterns"}, {"value": "b", "label": "Nature"}, {"value": "c", "label": "Yours"}]});
+            let (_, shapes) = drive(&view(radio), 500.0, |_| Vec::new());
+            let fill = Tokens::get().selected_bg;
+            let mut n = 0;
+            fn walk(shape: &egui::Shape, fill: Color32, n: &mut usize) {
+                match shape {
+                    egui::Shape::Rect(r) if r.fill == fill => *n += 1,
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, fill, n)),
+                    _ => {}
+                }
+            }
+            shapes.iter().for_each(|s| walk(&s.shape, fill, &mut n));
+            n
+        };
+        assert_eq!(chosen("b"), 1);
+        assert_eq!(chosen(""), 0, "none chosen, not the last one");
+        let radio = serde_json::json!({"type": "radio", "id": "group", "selected": "",
+            "options": [{"value": "a", "label": "Patterns"}, {"value": "c", "label": "Yours"}]});
+        assert_eq!(click_on(&view(radio), "Yours"), [Event::Changed { id: "group".into(), value: "c".into() }]);
+    }
+
+    /// A spacer in a row puts what follows it at the right edge: Back and Next on the left,
+    /// Apply on the right.
+    #[test]
+    fn a_spacer_puts_the_rest_of_a_row_on_the_right() {
+        let row = serde_json::json!({"type": "row", "children": [
+            {"type": "button", "id": "back", "label": "Back"},
+            {"type": "button", "id": "next", "label": "Next"},
+            {"type": "spacer"},
+            {"type": "button", "id": "apply", "label": "Apply", "primary": true}]});
+        let (_, shapes) = drive(&view(row.clone()), 500.0, |_| Vec::new());
+        let drawn = texts(&shapes);
+        let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("{text}")).1;
+        assert!(at("Back").left() < 40.0 && at("Next").left() < at("Apply").left());
+        assert!(at("Apply").right() > 500.0 - 40.0, "at the right edge: {:?}", at("Apply"));
+        assert_eq!(click_on(&view(row), "Apply"), [Event::Click { id: "apply".into() }]);
+    }
+
+    /// A plugin's tools over its 3D view's top-left corner take clicks (not the view), and its
+    /// caption stands in the bottom-left corner.
+    #[test]
+    fn tools_over_a_3d_view_take_clicks() {
+        let page = serde_json::json!({"type": "column", "children": [
+            {"type": "mesh_view", "id": "view", "key": "m", "revision": 1, "height": 400.0,
+             "tools": [{"type": "row", "children": [
+                {"type": "radio", "id": "tool", "options": [{"value": "off", "label": "Turn"}, {"value": "fill", "label": "Mark"}], "selected": "off"},
+                {"type": "button", "id": "undo", "label": "Undo"}]}],
+             "caption": "Click a face"}]});
+        let (_, shapes) = drive(&view(page.clone()), 600.0, |_| Vec::new());
+        let drawn = texts(&shapes);
+        let at = |text: &str| drawn.iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("{text}: {drawn:?}")).1;
+        assert!(at("Turn").top() < 40.0 && at("Turn").left() < 40.0, "top left: {:?}", at("Turn"));
+        assert!(at("Click a face").bottom() > 400.0 - 40.0 && at("Click a face").left() < 40.0);
+        assert_eq!(click_on(&view(page.clone()), "Undo"), [Event::Click { id: "undo".into() }]);
+        assert_eq!(click_on(&view(page), "Mark"), [Event::Changed { id: "tool".into(), value: "fill".into() }]);
     }
 
     /// The parts table of a panel like Bingrove's: below a 3D view in the second part of a split.

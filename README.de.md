@@ -187,6 +187,7 @@ App ist nicht notarisiert: Beim ersten Start mit Rechtsklick → *Öffnen* start
 - [Datenschutz und Sicherheit](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.de.md#datenschutz-und-sicherheit)
 - [Probleme und häufige Fragen](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.de.md#probleme-und-häufige-fragen)
 - [Plugins](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/plugins.md) (englisch): Plugins installieren, freigeben und schreiben
+- [Panels von Plugins gestalten](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/plugin-design.md) (englisch): wie ein Panel aussehen und sich verhalten soll, damit jedes Plugin wie ein Programm wirkt
 - [Entwicklung](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/development.de.md): Bauen auf jedem System, Aufbau, Tests und Ausblick
 - [Release-Notes](https://github.com/DonDavis-vibe/MeshGrove/releases) (englisch): was in jeder Version neu ist
 
