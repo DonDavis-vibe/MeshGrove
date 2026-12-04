@@ -817,14 +817,32 @@ Updates*.
 | Windows-Installer | lädt und prüft den Installer und startet ihn; sobald er läuft, schließt sich Meshgrove, und der Installer aktualisiert es im selben Ordner und startet es wieder |
 | Windows-ZIP | lädt und prüft das ZIP und tauscht die Programme in ihrem Ordner aus; dann **Jetzt neu starten** |
 | macOS | lädt und prüft das Disk-Image und öffnet es: Meshgrove beenden und die neue App an den Platz der alten ziehen |
-| .deb / .rpm | **Herunterladen** öffnet das Paket; das Fenster zeigt den Befehl `sudo apt install` / `sudo dnf install` zum Kopieren |
-| Mit `install.sh` gebaut | zeigt `git pull && packaging/install.sh` und die Release-Seite |
+| .deb / .rpm | **Installieren** lädt und prüft das Paket und übergibt es der Paketverwaltung deines Systems (PackageKit); das System fragt in seinem eigenen Fenster nach deinem Passwort, Meshgrove sieht es nie; dann **Jetzt neu starten**. Ohne PackageKit: **Herunterladen** und der Befehl `sudo apt install` / `sudo dnf install` zum Kopieren |
+| Mit `install.sh` gebaut | **Neu bauen** holt im Ordner, aus dem gebaut wurde, den neuen Stand und führt `packaging/install.sh` im Hintergrund aus; dann **Jetzt neu starten**. Das Fenster zeigt auch den Befehl zum Selbermachen |
 
 Unter Windows braucht eine Installation für alle Benutzer (unter *Programme*) Administratorrechte:
 Windows fragt, und Meshgrove wartet auf deine Antwort. Sagst du Nein oder lässt die Frage
 unbeantwortet, bleibt Meshgrove offen und unverändert, und der Knopf versucht es noch einmal. Der
 Installer beendet eine laufende KI-Verbindung (`meshgrove-mcp.exe`); starte die KI-App danach neu.
 Sein Protokoll liegt in `%TEMP%\meshgrove-update\setup.log`.
+
+**.deb und .rpm:** PackageKit ist der Dienst, über den Discover, GNOME Software und Ubuntus App
+Center installieren; Ubuntu, Debian mit GNOME oder KDE und Fedora bringen ihn mit. Die
+Paketverwaltung installiert die neue Version über die alte, ihre Abhängigkeiten aus den
+Paketquellen deiner Distribution. Sie fragt jedes Mal nach dem Administratorpasswort; schließt du
+das Fenster, ändert sich nichts, und der Knopf versucht es noch einmal. Wo PackageKit fehlt (eine
+Minimalinstallation, Fedora Silverblue/Kinoite), zeigt das Fenster wie bisher den Befehl.
+
+**Mit `install.sh` gebaut:** **Neu bauen** legt nur los, wenn nichts verloren gehen kann: keine
+eigenen Änderungen an versionierten Dateien im Quellordner, ein Zweig, der einem anderen folgt (bei
+einem Klon von GitHub folgt `main` `origin/main`), und ein neuer Stand, der den Zweig nur
+vorspult (`git fetch`, dann `git merge --ff-only`). Nach dem Holen muss der Zweig die neue Version
+oder eine spätere haben. Sonst ändert sich nichts, und das Fenster sagt, warum. Der Bau dauert so
+lange wie einer von Hand, oft einige Minuten; du kannst das Fenster schließen und weiterarbeiten,
+es kommt wieder, wenn der Bau fertig ist. **Abbrechen** hält den Bau an, bis er zu installieren
+beginnt. Sein Protokoll ist `~/.cache/meshgrove/update/build.log`. Beendest du Meshgrove solange,
+baut er zu Ende und installiert. Meshgrove sucht `cargo` in deinem `PATH`, in `~/.cargo/bin` und
+im Ordner des Cargo, mit dem es gebaut wurde.
 
 Mit einem einfachen `cargo build` gebaute Versionen prüfen nie und zeigen nichts davon.
 

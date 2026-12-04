@@ -143,7 +143,7 @@ impl InstallKind {
         match self {
             InstallKind::Deb(_) => file.map(|f| format!("sudo apt install ./{f}")),
             InstallKind::Rpm(_) => file.map(|f| format!("sudo dnf install ./{f}")),
-            InstallKind::Source => Some("git pull && packaging/install.sh".to_owned()),
+            InstallKind::Source => Some(super::source::command(super::source::folder().as_deref())),
             _ => None,
         }
     }
@@ -258,7 +258,9 @@ mod tests {
             InstallKind::Rpm("fc44".into()).command(&v).unwrap(),
             "sudo dnf install ./meshgrove-0.13.0-1.fc44.x86_64.rpm"
         );
-        assert_eq!(InstallKind::Source.command(&v).unwrap(), "git pull && packaging/install.sh");
+        // In the folder it was built from: this checkout.
+        let source = InstallKind::Source.command(&v).unwrap();
+        assert!(source.starts_with("cd ") && source.ends_with(" && git pull && packaging/install.sh"), "{source}");
         assert!(InstallKind::AppImage("/a".into()).one_click() && !InstallKind::Deb("x".into()).one_click());
     }
 }

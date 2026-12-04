@@ -47,6 +47,8 @@ ureq.workspace = true
 rustls.workspace = true
 # The update check: comparing release versions, the packages' SHA-256, the Windows ZIP.
 semver = "1"
+# The workspace version of a source checkout, before a build of it.
+toml.workspace = true
 sha2 = "0.10"
 zip.workspace = true
 keyring.workspace = true
@@ -75,6 +77,9 @@ toml.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs.workspace = true
+# PackageKit on the system bus, for installing a .deb or .rpm update (already in the tree for
+# accessibility; only the blocking API is added).
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 # Ending an AI agent's whole process group (the helpers it started) when the chat lets it go.
 [target.'cfg(unix)'.dependencies]

@@ -9,9 +9,9 @@ use solidcraft_theme::Tokens;
 use solidcraft_ui_kit as sc;
 
 use super::kind::InstallKind;
-use super::net::Progress;
+use super::net::{Progress, Stage};
 use super::release::{self, SUMS};
-use super::{Event, Job, Updater, kind, state};
+use super::{Event, Job, Updater, kind, packagekit_ready, source, state};
 use crate::ui::dialogs::say;
 
 /// The kit's sign for a download into the tray.
@@ -200,7 +200,12 @@ impl Updater {
         let kind = kind();
         let version = latest.version.to_string();
         let asset = kind.asset_name(&latest.version).and_then(|name| latest.asset(&name)).cloned();
-        let one_click = kind.one_click() && asset.is_some() && latest.asset(SUMS).is_some();
+        let sums = latest.asset(SUMS).is_some();
+        let one_click = match kind {
+            InstallKind::Source => source::folder().is_some(),
+            InstallKind::Deb(_) | InstallKind::Rpm(_) => packagekit_ready() && asset.is_some() && sums,
+            _ => kind.one_click() && asset.is_some() && sums,
+        };
         let browser = asset.as_ref().map(|a| a.url.clone()).unwrap_or_else(|| latest.page.clone());
         let (notes, page, command) =
             (release::readable_notes(&latest.notes), latest.page.clone(), kind.command(&latest.version));
@@ -208,16 +213,28 @@ impl Updater {
         enum Phase {
             Offer(Option<String>),
             Downloading(Arc<Progress>),
+            /// The system's package manager installs; it asks for the password itself.
+            Installing(Arc<Progress>),
+            /// `install.sh` builds the source: the window may close meanwhile.
+            Building(Arc<Progress>),
             Ready,
             Opened,
         }
         // After a failure only the browser helps; after Windows' "no" the installer may run again.
-        let can_install = one_click && matches!(self.job, None | Some(Job::Declined));
+        // A package manager or a build of the source says what stood in the way (a lock, changes
+        // of the user's own), which the user can clear: their button stays.
+        let retry = matches!(kind, InstallKind::Deb(_) | InstallKind::Rpm(_) | InstallKind::Source);
+        let can_install = one_click && matches!(self.job, None | Some(Job::Declined))
+            || one_click && retry && matches!(self.job, Some(Job::Failed(_)));
         let phase = match &self.job {
             None => Phase::Offer(None),
             Some(Job::Failed(e)) => Phase::Offer(Some(e.clone())),
-            Some(Job::Declined) => Phase::Offer(Some(t!("update.setup_declined").into())),
-            Some(Job::Downloading { progress, .. }) => Phase::Downloading(progress.clone()),
+            Some(Job::Declined) => Phase::Offer(Some(declined(kind))),
+            Some(Job::Downloading { progress, .. }) => match progress.stage() {
+                Stage::Download => Phase::Downloading(progress.clone()),
+                Stage::PackageManager => Phase::Installing(progress.clone()),
+                Stage::Build => Phase::Building(progress.clone()),
+            },
             Some(Job::Ready(_)) => Phase::Ready,
             Some(Job::Opened) => Phase::Opened,
             Some(Job::Installer) => return None,
@@ -238,6 +255,11 @@ impl Updater {
                 (String::new(), String::new(), None)
             }
             Phase::Downloading(_) => (String::new(), t!("update.cancel").into(), None),
+            Phase::Installing(_) => (String::new(), String::new(), None),
+            Phase::Building(progress) if progress.installing.load(Ordering::Relaxed) => {
+                (String::new(), String::new(), None)
+            }
+            Phase::Building(_) => (String::new(), t!("update.cancel").into(), None),
             Phase::Ready => (t!("update.restart").into(), t!("update.restart_later").into(), None),
             Phase::Opened => (t!("update.ok").into(), String::new(), None),
         };
@@ -246,7 +268,7 @@ impl Updater {
             .actions(&ok, &cancel, apply.as_deref())
             .cards(2.0)
             .fields();
-        if matches!(phase, Phase::Downloading(_)) {
+        if matches!(phase, Phase::Downloading(_) | Phase::Installing(_)) {
             window = window.required();
         }
         let md = &mut self.notes;
@@ -261,15 +283,14 @@ impl Updater {
                         ui.colored_label(t.form_error, t!("update.failed", message = e));
                     }
                     ui.add_space(t.space_8);
-                    say(ui, &hint(kind));
+                    say(ui, &hint(kind, one_click));
                     if let Some(command) = &command {
                         ui.add_space(t.space_4);
-                        ui.horizontal(|ui| {
-                            ui.code(command);
-                            if sc::button(ui, t!("update.copy"), sc::Button::Small).clicked() {
-                                ui.ctx().copy_text(command.clone());
-                            }
-                        });
+                        // A long command (a deep source folder) wraps instead of widening the window.
+                        ui.add(egui::Label::new(egui::RichText::new(command).code()).wrap());
+                        if sc::button(ui, t!("update.copy"), sc::Button::Small).clicked() {
+                            ui.ctx().copy_text(command.clone());
+                        }
                     }
                     if !notes.is_empty() {
                         ui.add_space(t.space_12);
@@ -295,6 +316,37 @@ impl Updater {
                     ui.add_space(t.space_8);
                     sc::progress(ui, "update_download", progress.fraction());
                 }
+                Phase::Installing(progress) => {
+                    say(ui, &t!("update.installing", version = version));
+                    ui.add_space(t.space_8);
+                    if progress.total.load(Ordering::Relaxed) > 0 {
+                        sc::progress(ui, "update_download", progress.fraction());
+                    } else {
+                        ui.add(egui::Spinner::new());
+                    }
+                }
+                Phase::Building(progress) => {
+                    if progress.installing.load(Ordering::Relaxed) {
+                        say(ui, &t!("update.building_installs"));
+                    } else {
+                        let started = *progress.started.lock().unwrap_or_else(|e| e.into_inner());
+                        let secs = started.map_or(0, |s| s.elapsed().as_secs());
+                        let elapsed = format!("{}:{:02}", secs / 60, secs % 60);
+                        say(ui, &t!("update.building", version = version, elapsed = elapsed));
+                    }
+                    ui.add_space(t.space_8);
+                    let step = progress.step.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new());
+                        ui.add(egui::Label::new(egui::RichText::new(step).monospace().weak()).truncate());
+                    });
+                    ui.add_space(t.space_8);
+                    say(ui, &t!("update.building_closable"));
+                    if let Some(log) = source::log_file() {
+                        ui.add_space(t.space_4);
+                        ui.label(egui::RichText::new(t!("update.building_log", path = log.display())).weak().small());
+                    }
+                }
                 Phase::Ready => say(ui, &t!("update.ready", version = version)),
                 Phase::Opened => say(ui, &t!("update.opened", place = mac_place(kind))),
             }
@@ -318,7 +370,9 @@ impl Updater {
                 self.save_memo();
                 self.window = false;
             }
-            (Phase::Downloading(progress), sc::Action::Cancel) => progress.cancel.store(true, Ordering::Relaxed),
+            (Phase::Downloading(progress) | Phase::Building(progress), sc::Action::Cancel) => {
+                progress.cancel.store(true, Ordering::Relaxed)
+            }
             (Phase::Ready, sc::Action::Ok) => {
                 if let Some(Job::Ready(program)) = &self.job {
                     self.relaunch = Some(program.clone());
@@ -339,13 +393,29 @@ fn main_label(kind: &InstallKind) -> String {
     match kind {
         InstallKind::WindowsSetup { .. } => t!("update.install_setup").into(),
         InstallKind::MacApp(_) => t!("update.install_mac").into(),
+        InstallKind::Deb(_) | InstallKind::Rpm(_) => t!("update.install_package").into(),
+        InstallKind::Source => t!("update.install_source").into(),
         _ => t!("update.install_now").into(),
     }
 }
 
-/// What the main button does for this installation, and what stays the same.
-fn hint(kind: &InstallKind) -> String {
+/// Why an update that may be tried again did not happen.
+fn declined(kind: &InstallKind) -> String {
     match kind {
+        InstallKind::WindowsSetup { .. } => t!("update.setup_declined").into(),
+        _ => t!("update.package_declined").into(),
+    }
+}
+
+/// What the main button does for this installation, and what stays the same. `one_click`: the
+/// button does it (PackageKit is there, the source folder is).
+fn hint(kind: &InstallKind, one_click: bool) -> String {
+    match kind {
+        InstallKind::Deb(_) | InstallKind::Rpm(_) if one_click => t!("update.hint_packagekit").into(),
+        InstallKind::Source if one_click => {
+            let folder = source::folder().map(|f| f.display().to_string()).unwrap_or_default();
+            t!("update.hint_rebuild", folder = folder).into()
+        }
         InstallKind::AppImage(_) => t!("update.hint_appimage").into(),
         InstallKind::WindowsSetup { .. } => t!("update.hint_setup").into(),
         InstallKind::WindowsPortable(_) => t!("update.hint_portable").into(),

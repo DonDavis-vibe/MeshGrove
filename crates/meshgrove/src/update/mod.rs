@@ -12,11 +12,14 @@
 mod install;
 mod kind;
 mod net;
+mod packagekit;
 mod release;
+mod source;
 mod state;
 mod ui;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -37,6 +40,21 @@ const FEED: &str = "MESHGROVE_UPDATE_FEED";
 pub fn kind() -> &'static InstallKind {
     static KIND: OnceLock<InstallKind> = OnceLock::new();
     KIND.get_or_init(|| kind::Probe::with_process(|probe| kind::detect(kind::PACKAGE, probe)))
+}
+
+/// This program's path as it was at start. A package manager or a build of the source replaces
+/// the file while Meshgrove runs, and the restart starts the new one at the same place.
+fn program() -> Option<&'static Path> {
+    static PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PROGRAM.get_or_init(|| std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e))).as_deref()
+}
+
+/// Whether PackageKit can install a .deb or .rpm here: 0 not known yet, 1 yes, 2 no. Looked up once
+/// in the background, so a slow system bus never holds up a frame.
+static PACKAGEKIT: AtomicU8 = AtomicU8::new(0);
+
+fn packagekit_ready() -> bool {
+    PACKAGEKIT.load(Ordering::Relaxed) == 1
 }
 
 /// Whether this copy looks for updates at all: a release package or a build of `install.sh`,
@@ -90,8 +108,8 @@ enum Job {
     Installer,
     /// The disk image is open (macOS).
     Opened,
-    /// The installer ended before it ran (no administrator rights): nothing changed, and the
-    /// update can be tried again.
+    /// The installer ended before it ran (no administrator rights), or the package manager was
+    /// not allowed to install (no password): nothing changed, and the update can be tried again.
     Declined,
     Failed(String),
 }
@@ -122,9 +140,16 @@ pub struct Updater {
 
 impl Updater {
     pub fn new() -> Updater {
-        if let InstallKind::WindowsPortable(dir) = kind() {
-            install::clean_up(dir);
+        match kind() {
+            InstallKind::WindowsPortable(dir) => install::clean_up(dir),
+            InstallKind::Deb(_) | InstallKind::Rpm(_) if available() => {
+                let _ = std::thread::Builder::new().name("update-packagekit".into()).spawn(|| {
+                    PACKAGEKIT.store(if packagekit::present() { 1 } else { 2 }, Ordering::Relaxed);
+                });
+            }
+            _ => {}
         }
+        program();
         let feed = std::env::var_os(FEED).map(PathBuf::from);
         let memo_path = if feed.is_some() { None } else { Memo::path() };
         let memo = memo_path.as_deref().map(Memo::load).unwrap_or_default();
@@ -174,8 +199,10 @@ impl Updater {
                 ctx.request_repaint_after(Duration::from_secs(self.memo.wait(now).clamp(1, state::HOUR)));
             }
         }
-        if matches!(self.job, Some(Job::Downloading { .. })) {
-            ctx.request_repaint_after(Duration::from_millis(100));
+        if let Some(Job::Downloading { progress, .. }) = &self.job {
+            // A build of the source takes minutes: with its window closed, a look a second is enough.
+            let building = progress.stage() == net::Stage::Build && !self.window;
+            ctx.request_repaint_after(Duration::from_millis(if building { 1000 } else { 100 }));
         }
     }
 
@@ -270,11 +297,15 @@ impl Updater {
         let Some(Job::Downloading { rx, .. }) = &self.job else { return };
         let Ok(result) = rx.try_recv() else { return };
         self.job = match result {
-            Ok(install::Outcome::Restart(program)) => Some(Job::Ready(program)),
+            Ok(install::Outcome::Restart(program)) => {
+                // A build may have run with its window closed: it comes back for the restart.
+                self.window = true;
+                Some(Job::Ready(program))
+            }
             Ok(install::Outcome::Installer) => Some(Job::Installer),
             Ok(install::Outcome::Opened) => Some(Job::Opened),
             Err(e) if e == net::CANCELLED => None,
-            Err(e) if e == install::DECLINED => Some(Job::Declined),
+            Err(e) if e == install::DECLINED || e == packagekit::DECLINED => Some(Job::Declined),
             Err(e) => {
                 log::warn!("update: {e}");
                 Some(Job::Failed(e))
@@ -289,7 +320,7 @@ impl Updater {
         let (tx, rx) = bounded(1);
         let (ctx, shared, local) = (ctx.clone(), progress.clone(), self.feed.is_some());
         let spawned = std::thread::Builder::new().name("update-install".into()).spawn(move || {
-            let _ = tx.send(install::run(&Net::new(local), &release, kind(), &shared));
+            let _ = tx.send(install::run(&Net::new(local), &release, kind(), program(), &shared));
             ctx.request_repaint();
         });
         self.job = Some(match spawned {

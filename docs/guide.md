@@ -762,14 +762,32 @@ answer any time under *Settings → General → Updates*.
 | Windows installer | downloads and checks the installer and starts it; once it runs, Meshgrove closes, and the installer updates it in the same folder and starts it again |
 | Windows ZIP | downloads and checks the ZIP and swaps the programs in their folder; then **Restart now** |
 | macOS | downloads and checks the disk image and opens it: quit Meshgrove and drag the new app to where the old one is |
-| .deb / .rpm | **Download** opens the package; the window shows the `sudo apt install` / `sudo dnf install` command to copy |
-| Built with `install.sh` | shows `git pull && packaging/install.sh` and the release page |
+| .deb / .rpm | **Install** downloads and checks the package and hands it to your system's package manager (PackageKit); the system asks for your password in its own window, Meshgrove never sees it; then **Restart now**. Without PackageKit: **Download** and the `sudo apt install` / `sudo dnf install` command to copy |
+| Built with `install.sh` | **Rebuild** fetches the new code in the folder it was built from and runs `packaging/install.sh` in the background; then **Restart now**. The window also shows the command to run yourself |
 
 On Windows, an installation for all users (under *Program Files*) needs administrator rights:
 Windows asks, and Meshgrove waits for your answer. If you say no or leave the question unanswered,
 Meshgrove stays open and unchanged, and the button tries again. The installer ends a running AI
 connection (`meshgrove-mcp.exe`), so restart the AI app afterwards. Its log is
 `%TEMP%\meshgrove-update\setup.log`.
+
+**.deb and .rpm:** PackageKit is the service Discover, GNOME Software and Ubuntu's App Center
+install with; Ubuntu, Debian with GNOME or KDE and Fedora bring it. The package manager installs
+the new version over the old one, its dependencies from your distribution's sources. It asks for
+the administrator's password every time; if you close that window, nothing changes and the button
+tries again. Where PackageKit is missing (a minimal installation, Fedora Silverblue/Kinoite), the
+window shows the command as before.
+
+**Built with `install.sh`:** **Rebuild** only goes ahead when nothing can get lost: no changes of
+your own to tracked files in the source folder, a branch that follows another (for a clone of
+GitHub, `main` follows `origin/main`), and new code that only moves the branch forward (`git
+fetch`, then `git merge --ff-only`). After fetching, the branch must have the new version or a
+later one. Otherwise nothing changes, and the window says why. The build takes as long as one by
+hand, often several minutes; you can close the window and keep working, and it comes back when the
+build is done. **Cancel** stops the build until it starts to install. Its log is
+`~/.cache/meshgrove/update/build.log`. If you quit Meshgrove meanwhile, the build runs to the end
+and installs. Meshgrove looks for `cargo` in your `PATH`, in `~/.cargo/bin` and in the folder of
+the cargo it was built with.
 
 Builds made with plain `cargo build` never check and show none of this.
 
