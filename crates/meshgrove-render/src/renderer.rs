@@ -513,9 +513,9 @@ impl Renderer {
 pub const UNUSED_INSTANCE_FLAGS: wgpu::InstanceFlags = wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
 
 /// A device on the adapter of `instance` (its backends) that a graphics card drives, the one
-/// `power` prefers, made with `descriptor`; `None` where those backends find only a software
-/// renderer or none at all, or the device cannot be made. With `only_card` also `None` where
-/// they find more than one card.
+/// `power` prefers, made with `descriptor`; `None` where those backends find none at all, or the
+/// device cannot be made. Where they find only a software renderer `software` decides about
+/// that one. With `only_card` also `None` where they find more than one card.
 ///
 /// For a window that should take one graphics interface where it can, and leave the choice
 /// among all of them to wgpu where it cannot.
@@ -523,6 +523,7 @@ pub fn graphics_card_device(
     instance: wgpu::InstanceDescriptor,
     power: wgpu::PowerPreference,
     only_card: bool,
+    software: &dyn Fn() -> bool,
     descriptor: &dyn Fn(&wgpu::Adapter) -> wgpu::DeviceDescriptor<'static>,
 ) -> Option<(wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::new(instance);
@@ -540,11 +541,25 @@ pub fn graphics_card_device(
         apply_limit_buckets: false,
     }))
     .ok()?;
-    if !card(&adapter) {
+    if !card(&adapter) && !software() {
         return None;
     }
     let (device, queue) = pollster::block_on(adapter.request_device(&descriptor(&adapter))).ok()?;
     Some((instance, adapter, device, queue))
+}
+
+/// Whether a Windows that has no graphics card for DirectX has none for OpenGL either. Then
+/// there is none (a virtual machine, a remote session): every driver for Windows speaks OpenGL,
+/// and wgpu would come to DirectX's software renderer too, after trying everything once more.
+pub fn without_card() -> bool {
+    let opengl = || {
+        let instance = wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::GL,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        };
+        pollster::block_on(wgpu::Instance::new(instance).enumerate_adapters(wgpu::Backends::GL))
+    };
+    cfg!(windows) && opengl().iter().all(|adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu)
 }
 
 /// What a device of `adapter` needs beyond the usual so that meshes reach it quickly: ask

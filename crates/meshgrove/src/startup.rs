@@ -271,8 +271,9 @@ fn wgpu_setup() -> egui_wgpu::WgpuSetupCreateNew {
 }
 
 /// The device a window gets from `backends` alone, as `new` would make it: where those find
-/// a graphics card. Otherwise `None`, and wgpu chooses among all its backends as usual (an
-/// older card may speak only OpenGL, a virtual machine has no card at all).
+/// a graphics card, or where there is none at all ([`meshgrove_render::without_card`]).
+/// Otherwise `None`, and wgpu chooses among all its backends as usual (an older card may speak
+/// only OpenGL).
 ///
 /// Under Linux also `None` where there are several cards: which of them can show a window is
 /// known only once there is one.
@@ -286,9 +287,13 @@ fn first_choice(new: &egui_wgpu::WgpuSetupCreateNew, backends: wgpu::Backends) -
         display: None,
     };
     let several_matter = cfg!(target_os = "linux");
-    let Some((instance, adapter, device, queue)) =
-        meshgrove_render::graphics_card_device(instance, new.power_preference, several_matter, &*new.device_descriptor)
-    else {
+    let Some((instance, adapter, device, queue)) = meshgrove_render::graphics_card_device(
+        instance,
+        new.power_preference,
+        several_matter,
+        &meshgrove_render::without_card,
+        &*new.device_descriptor,
+    ) else {
         log::info!("graphics: no graphics card for sure on {backends:?}, wgpu chooses among all its interfaces");
         return None;
     };
@@ -437,17 +442,19 @@ pub fn printers(config: &mut Config) -> Vec<Printer> {
 mod tests {
     use super::*;
 
-    /// A backend that finds a graphics card gives a window its device; one that finds only a
-    /// software renderer (or nothing) leaves the choice to wgpu.
+    /// A backend that finds a graphics card gives a window its device. One that finds only a
+    /// software renderer does where there is no card at all, else it leaves the choice to wgpu.
     #[test]
-    fn a_graphics_card_is_taken_first_and_a_software_renderer_is_not() {
+    fn a_graphics_card_is_taken_first_and_a_software_renderer_only_without_one() {
         let new = wgpu_setup();
         assert!(!new.instance_descriptor.flags.intersects(meshgrove_render::UNUSED_INSTANCE_FLAGS));
         // The thumbnails' renderer asks the same backends for the adapter they prefer.
         let backend = wgpu::Backends::PRIMARY;
         let found = meshgrove_render::HeadlessRenderer::new().ok().map(|gpu| gpu.adapter_info.device_type);
         match (found, first_choice(&new, backend)) {
-            (Some(wgpu::DeviceType::Cpu) | None, chosen) => assert!(chosen.is_none()),
+            (Some(wgpu::DeviceType::Cpu) | None, chosen) => {
+                assert!(chosen.is_none() || meshgrove_render::without_card())
+            }
             (Some(_), Some(device)) => {
                 assert_ne!(device.adapter.get_info().device_type, wgpu::DeviceType::Cpu);
                 assert_eq!(device.device.limits().max_texture_dimension_2d, 8192, "the limits egui asks for");

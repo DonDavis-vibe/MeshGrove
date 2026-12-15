@@ -21,6 +21,8 @@ use glam::Vec3;
 use meshgrove_core::Aabb;
 use meshgrove_core::loaders::stl::Corners;
 
+#[cfg(windows)]
+use crate::own_memory::OwnMemory;
 use crate::renderer::{Chunk, GpuMesh};
 
 /// Triangles in a block: about 4 MiB. Even, so that blocks lie where the program may write
@@ -131,9 +133,19 @@ pub struct MeshUpload {
     /// Held while a block is handed in, and while a drawing of the unfinished mesh is sent
     /// ([`GpuMesh::submit`]).
     turn: Arc<Mutex<()>>,
+    way: Way,
+}
+
+/// How the blocks get into the buffers.
+enum Way {
+    /// wgpu has the graphics card fetch them.
+    Card,
     /// On a software renderer the program fills the buffers themselves
     /// ([`crate::device_features`]): how many blocks of each are still to be written.
-    direct: Option<Vec<AtomicUsize>>,
+    Mapped(Vec<AtomicUsize>),
+    /// The same on Windows.
+    #[cfg(windows)]
+    Own(Vec<OwnMemory>),
 }
 
 impl MeshUpload {
@@ -165,38 +177,45 @@ impl MeshUpload {
         triangles: usize,
         sender: Option<Arc<BlockSender>>,
     ) -> MeshUpload {
+        let (buffers, way) = MeshUpload::room(device, triangles);
+        let unwanted = AtomicBool::new(false);
+        MeshUpload { queue: queue.clone(), triangles, buffers, sender, unwanted, turn: Arc::default(), way }
+    }
+
+    /// The buffers, and how to fill them.
+    fn room(device: &wgpu::Device, triangles: usize) -> (Vec<wgpu::Buffer>, Way) {
         let direct = device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
         let chunks = || (0..triangles.div_ceil(CHUNK)).map(|i| (triangles - i * CHUNK).min(CHUNK));
+        #[cfg(windows)]
+        if direct && let Some(own) = chunks().map(|n| OwnMemory::vertices(device, n, BLOCK)).collect::<Option<Vec<_>>>()
+        {
+            let (buffers, own) = own.into_iter().unzip();
+            return (buffers, Way::Own(own));
+        }
         let usage = match direct {
             true => wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::MAP_WRITE,
             false => wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         };
-        let buffers = chunks()
-            .map(|n| {
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("meshgrove mesh vertices"),
-                    size: (n * TRIANGLE) as u64,
-                    usage: if cfg!(test) && !direct { usage | wgpu::BufferUsages::COPY_SRC } else { usage },
-                    mapped_at_creation: direct,
-                })
+        let buffer = |n| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("meshgrove mesh vertices"),
+                size: (n * TRIANGLE) as u64,
+                usage: if cfg!(test) && !direct { usage | wgpu::BufferUsages::COPY_SRC } else { usage },
+                mapped_at_creation: direct,
             })
-            .collect();
-        MeshUpload {
-            queue: queue.clone(),
-            triangles,
-            buffers,
-            sender,
-            unwanted: AtomicBool::new(false),
-            turn: Arc::default(),
-            direct: direct.then(|| chunks().map(|n| AtomicUsize::new(n.div_ceil(BLOCK))).collect()),
-        }
+        };
+        let way = match direct {
+            true => Way::Mapped(chunks().map(|n| AtomicUsize::new(n.div_ceil(BLOCK))).collect()),
+            false => Way::Card,
+        };
+        (chunks().map(buffer).collect(), way)
     }
 
     /// Whether the mesh can be drawn while blocks of it are missing (they then show nothing).
     /// Not where the program fills the buffers themselves: one is the program's or the
     /// renderer's, never both.
     pub fn shows_early(&self) -> bool {
-        self.direct.is_none()
+        matches!(self.way, Way::Card)
     }
 
     /// Nobody wants the mesh any more: threads that wait to write are let go.
@@ -211,14 +230,19 @@ impl MeshUpload {
         let range = MeshUpload::block(block, self.triangles);
         let (buffer, at) = (&self.buffers[range.start / CHUNK], (range.start % CHUNK * TRIANGLE) as u64);
         let size = wgpu::BufferSize::new((range.len() * TRIANGLE) as u64)?;
-        if let Some(missing) = &self.direct {
-            let mut view = buffer.slice(at..at + size.get()).get_mapped_range_mut().ok()?;
-            let filled = fill(view.slice(..).into_chunks().0);
-            drop(view);
-            if missing[range.start / CHUNK].fetch_sub(1, Ordering::AcqRel) == 1 {
-                buffer.unmap();
+        match &self.way {
+            Way::Card => {}
+            Way::Mapped(missing) => {
+                let mut view = buffer.slice(at..at + size.get()).get_mapped_range_mut().ok()?;
+                let filled = fill(view.slice(..).into_chunks().0);
+                drop(view);
+                if missing[range.start / CHUNK].fetch_sub(1, Ordering::AcqRel) == 1 {
+                    buffer.unmap();
+                }
+                return Some(filled);
             }
-            return Some(filled);
+            #[cfg(windows)]
+            Way::Own(memory) => return memory[range.start / CHUNK].write(block % (CHUNK / BLOCK), fill),
         }
         if self.sender.as_ref().is_some_and(|sender| !sender.room(&self.unwanted)) {
             return None;
