@@ -101,3 +101,7 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# egui's renderer with a shader Windows translates 60 ms quicker (vendor/PATCHES.md).
+[patch.crates-io]
+egui-wgpu = { path = "vendor/egui-wgpu" }

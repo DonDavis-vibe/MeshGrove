@@ -12,7 +12,7 @@ use meshgrove_core::listing;
 use meshgrove_core::printer::{self, Printer};
 use meshgrove_core::{Kind, programs};
 
-use meshgrove_render::BlockSender;
+use meshgrove_render::{BlockSender, Renderer};
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
@@ -110,6 +110,10 @@ impl Graphics {
         let make = move || {
             let device = first_choice(&wgpu_setup(), backends);
             mark("graphics device");
+            if let Some(made) = &device {
+                let renderer = Renderer::for_window(&made.device, &made.adapter);
+                *AHEAD.lock().unwrap_or_else(|p| p.into_inner()) = Some((made.device.clone(), renderer));
+            }
             device
         };
         std::thread::Builder::new().name("graphics-start".into()).spawn(make).ok().map(Graphics)
@@ -404,9 +408,17 @@ fn first_choice(new: &egui_wgpu::WgpuSetupCreateNew, backends: wgpu::Backends) -
 
 static SOFTWARE: AtomicBool = AtomicBool::new(false);
 
+/// The renderer [`Graphics`] made for its device: the shader of the 3D views is translated while
+/// the window opens.
+static AHEAD: Mutex<Option<(wgpu::Device, Renderer)>> = Mutex::new(None);
+
 /// The renderer of the 3D views of this program's windows.
-pub fn renderer(rs: &egui_wgpu::RenderState) -> meshgrove_render::Renderer {
-    let renderer = meshgrove_render::Renderer::for_window(&rs.device, &rs.adapter);
+pub fn renderer(rs: &egui_wgpu::RenderState) -> Renderer {
+    let ahead = AHEAD.lock().unwrap_or_else(|p| p.into_inner()).take();
+    let renderer = match ahead {
+        Some((device, renderer)) if device == rs.device => renderer,
+        _ => Renderer::for_window(&rs.device, &rs.adapter),
+    };
     SOFTWARE.store(renderer.software(), Ordering::Relaxed);
     mark("renderer");
     renderer

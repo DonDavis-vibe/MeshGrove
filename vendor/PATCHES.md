@@ -35,3 +35,15 @@ Total: 7 files. `blur_native.rs` and `blur.wgsl` stay byte-identical (not compil
 2. Mark each changed line with `Meshgrove:` (`LightGrove:` on what was taken over) and add a row here.
 3. After `scripts/sync-solidcraft.sh merge`: build, `cargo test -p solidcraft-ui-kit` (291 tests),
    run the gallery, run `cargo deny check`.
+
+# Patch to egui-wgpu
+
+`egui-wgpu/` is egui-wgpu 0.37.0 as crates.io has it (MIT OR Apache-2.0, taken under Apache-2.0),
+put in its place by `[patch.crates-io]` in the root `Cargo.toml`. Changed lines carry a
+`Meshgrove:` comment.
+
+| File | Change | Why |
+|---|---|---|
+| `src/egui.wgsl`, `src/renderer.rs` | `predictable_texture_filtering` is a constant of the pipeline (`override`), not a value the shader reads for every pixel | The way of filtering it switches on is made for tests that compare pictures and is off in every window. Windows' shader compiler translated it all the same, at every start: 65 ms, and 4 ms without it. A software renderer may also work it out for every pixel |
+
+With a new egui: take the new crate, make the same change, or drop the copy once upstream has it.
