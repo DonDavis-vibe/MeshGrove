@@ -82,12 +82,20 @@ fn is_model_file(path: &Path) -> bool {
 
 fn main() -> eframe::Result {
     startup::begin();
+    show()?;
+    startup::leave();
+    Ok(())
+}
+
+/// Shows what the start asks for until the last window is closed.
+fn show() -> eframe::Result {
     meshgrove_core::config::migrate_legacy_dirs();
     let loaded = Config::load();
     let viewer = matches!(&loaded, Ok(config) if settings_open_the_viewer(config.open_files, update::kind()));
     let launch = launch(std::env::args_os().skip(1), viewer, is_model_file);
     logging::init(if matches!(launch, Launch::Viewer(_)) { logging::VIEWER } else { logging::MAIN });
     startup::mark("settings read");
+    let graphics = startup::Graphics::start();
     let (config, config_error) = match loaded {
         Ok(config) => (config, None),
         Err(e) => {
@@ -111,24 +119,22 @@ fn main() -> eframe::Result {
     let start = match launch {
         Launch::Viewer(files) => {
             let files = files.into_iter().map(spelled).collect();
-            return viewer_app::run(config, files);
+            return viewer_app::run(config, files, graphics);
         }
         Launch::Gallery(start) => start.map(spelled),
     };
-    let options = startup::native_options(
-        egui::ViewportBuilder::default()
-            .with_title(t!("app.title"))
-            // Matches the .desktop file name so KDE shows the right icon on Wayland.
-            .with_app_id("meshgrove")
-            .with_icon(app_icon())
-            // Meshgrove's own title bar (the settings' choice) takes the place of the desktop's.
-            .with_decorations(!ui::appearance::own_title_bar(config.title_bar))
-            .with_inner_size([1400.0, 860.0])
-            .with_min_inner_size([720.0, 480.0]),
-    );
-    eframe::run_native(
-        "meshgrove",
-        options,
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(t!("app.title"))
+        // Matches the .desktop file name so KDE shows the right icon on Wayland.
+        .with_app_id("meshgrove")
+        .with_icon(app_icon())
+        // Meshgrove's own title bar (the settings' choice) takes the place of the desktop's.
+        .with_decorations(!ui::appearance::own_title_bar(config.title_bar))
+        .with_inner_size([1400.0, 860.0])
+        .with_min_inner_size([720.0, 480.0]);
+    startup::run(
+        viewport,
+        graphics,
         Box::new(|cc| {
             let app = app::App::new(cc, config, config_error, start).map_err(|e| e.into_boxed_dyn_error())?;
             startup::mark("main window set up");

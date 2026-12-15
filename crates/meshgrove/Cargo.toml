@@ -29,6 +29,8 @@ serde.workspace = true
 serde_json.workspace = true
 egui-wgpu.workspace = true
 wgpu.workspace = true
+# The event loop of the windows, eframe's version (it offers no way to it of its own).
+winit = { version = "0.30", default-features = false }
 glam.workspace = true
 log.workspace = true
 env_logger.workspace = true

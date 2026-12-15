@@ -3371,6 +3371,7 @@ dependencies = [
  "trash",
  "ureq",
  "wgpu",
+ "winit",
  "winresource",
  "wl-clipboard-rs",
  "zbus",

@@ -1,6 +1,7 @@
 //! What the main window and a start with model files alone (`viewer_app`) set up alike: the
 //! look, and the programs and printers of the settings.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,36 +66,128 @@ pub fn first_model(ctx: &egui::Context) {
     });
 }
 
-/// How a window of the program is started: drawn with wgpu, on a device that has what the
-/// 3D views need of a software renderer ([`meshgrove_render::device_features`]: nothing
-/// where a graphics card draws). Under Windows on DirectX where a graphics card speaks it.
-pub fn native_options(viewport: egui::ViewportBuilder) -> eframe::NativeOptions {
-    let mut options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Wgpu, ..Default::default() };
-    let mut first = None;
-    if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut options.wgpu_options.wgpu_setup {
-        new.instance_descriptor.flags.remove(meshgrove_render::UNUSED_INSTANCE_FLAGS);
-        let usual = new.device_descriptor.clone();
-        new.device_descriptor = std::sync::Arc::new(move |adapter| {
-            let mut descriptor = usual(adapter);
-            descriptor.required_features |= meshgrove_render::device_features(adapter);
-            descriptor
+/// The graphics device of the program's windows, made on a thread of its own from the start's
+/// first moment: that takes the longest of everything, and the window itself needs it only
+/// once the window system has answered and the window is there.
+pub struct Graphics(std::thread::JoinHandle<Option<egui_wgpu::WgpuSetupExisting>>);
+
+impl Graphics {
+    /// Where one graphics interface is the right one beforehand. Otherwise `None`, and the
+    /// device is made after the window, by wgpu's choice (WGPU_BACKEND decides when it is set).
+    ///
+    /// Windows: DirectX. Left to itself wgpu takes Vulkan there where the driver has it
+    /// (NVIDIA's does), which starts some 50 to 150 ms slower on the same card. Linux: Vulkan,
+    /// as wgpu would choose.
+    pub fn start() -> Option<Graphics> {
+        let backends = match () {
+            () if std::env::var_os("WGPU_BACKEND").is_some() => return None,
+            () if cfg!(windows) => wgpu::Backends::DX12,
+            () if cfg!(target_os = "linux") => wgpu::Backends::VULKAN,
+            () => return None,
+        };
+        let make = move || {
+            let device = first_choice(&wgpu_setup(), backends);
+            mark("graphics device");
+            device
+        };
+        std::thread::Builder::new().name("graphics-start".into()).spawn(make).ok().map(Graphics)
+    }
+
+    fn join(self) -> Option<egui_wgpu::WgpuSetupExisting> {
+        self.0.join().ok()?
+    }
+}
+
+/// Runs the program's window (named `viewport` in its settings), drawn with wgpu on the device
+/// `graphics` made or is making, until it is closed.
+pub fn run(
+    viewport: egui::ViewportBuilder,
+    graphics: Option<Graphics>,
+    creator: eframe::AppCreator<'_>,
+) -> eframe::Result {
+    let options = |setup: egui_wgpu::WgpuSetup| {
+        let mut options = eframe::NativeOptions {
+            viewport: viewport.clone(),
+            renderer: eframe::Renderer::Wgpu,
+            ..Default::default()
+        };
+        options.wgpu_options.wgpu_setup = setup;
+        options
+    };
+    let Some(graphics) = graphics else {
+        return eframe::run_native("meshgrove", options(wgpu_setup().into()), creator);
+    };
+
+    use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
+    // Reaches the window system while the graphics start.
+    let mut events = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build()?;
+    mark("window system");
+    // The program starts once it has a window to draw in. It is still there afterwards where
+    // the card cannot draw in the window system's windows (an X server on another computer,
+    // say): then a second window lets wgpu choose what can.
+    let creator = Cell::new(Some(creator));
+    let failed = Cell::new(None);
+    let device = graphics.join().map(egui_wgpu::WgpuSetup::from);
+    for setup in device.into_iter().chain([wgpu_setup().into()]) {
+        let start: eframe::AppCreator<'_> = Box::new(|cc| {
+            let create = creator.take().ok_or("the program has started already")?;
+            create(cc).map_err(|e| {
+                let message = e.to_string();
+                failed.set(Some(e));
+                message.into()
+            })
         });
-        // Left to itself wgpu takes Vulkan on Windows where the driver has it (NVIDIA's
-        // does), which starts some 50 to 150 ms slower than DirectX on the same card.
-        // WGPU_BACKEND still decides when it is set.
-        if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
-            first = first_choice(new, wgpu::Backends::DX12);
+        let mut app = eframe::create_native("meshgrove", options(setup), start, &events);
+        events.run_app_on_demand(&mut app)?;
+        drop(app);
+        if let Some(error) = failed.take() {
+            return Err(eframe::Error::AppCreation(error));
         }
+        let waiting = creator.take();
+        if waiting.is_none() {
+            return Ok(());
+        }
+        creator.set(waiting);
     }
-    if let Some(device) = first {
-        options.wgpu_options.wgpu_setup = egui_wgpu::WgpuSetup::Existing(device);
+    Err(eframe::Error::AppCreation("no graphics for the window".into()))
+}
+
+/// Ends the program once its windows are closed and everything is saved.
+///
+/// A model may still be on its way to the graphics card then. Left to itself the end of the
+/// program has the graphics driver clean up beside the threads that bring it there, and
+/// NVIDIA's crashes over that under Linux: so that work is left out. (Windows ends the threads
+/// first.)
+pub fn leave() {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        // SAFETY: ends the process at once; nothing of it is needed any more.
+        unsafe { libc::_exit(0) }
     }
-    options
+}
+
+/// How a device for the windows is made: with what the 3D views need of a software renderer
+/// ([`meshgrove_render::device_features`]: nothing where a graphics card draws).
+fn wgpu_setup() -> egui_wgpu::WgpuSetupCreateNew {
+    let mut new = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    new.instance_descriptor.flags.remove(meshgrove_render::UNUSED_INSTANCE_FLAGS);
+    let usual = new.device_descriptor.clone();
+    new.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut descriptor = usual(adapter);
+        descriptor.required_features |= meshgrove_render::device_features(adapter);
+        descriptor
+    });
+    new
 }
 
 /// The device a window gets from `backends` alone, as `new` would make it: where those find
 /// a graphics card. Otherwise `None`, and wgpu chooses among all its backends as usual (an
 /// older card may speak only OpenGL, a virtual machine has no card at all).
+///
+/// Under Linux also `None` where there are several cards: which of them can show a window is
+/// known only once there is one.
 fn first_choice(new: &egui_wgpu::WgpuSetupCreateNew, backends: wgpu::Backends) -> Option<egui_wgpu::WgpuSetupExisting> {
     let usual = &new.instance_descriptor;
     let instance = wgpu::InstanceDescriptor {
@@ -104,10 +197,11 @@ fn first_choice(new: &egui_wgpu::WgpuSetupCreateNew, backends: wgpu::Backends) -
         memory_budget_thresholds: usual.memory_budget_thresholds,
         display: None,
     };
+    let several_matter = cfg!(target_os = "linux");
     let Some((instance, adapter, device, queue)) =
-        meshgrove_render::graphics_card_device(instance, new.power_preference, &*new.device_descriptor)
+        meshgrove_render::graphics_card_device(instance, new.power_preference, several_matter, &*new.device_descriptor)
     else {
-        log::info!("graphics: no graphics card on {backends:?}, wgpu chooses among all its interfaces");
+        log::info!("graphics: no graphics card for sure on {backends:?}, wgpu chooses among all its interfaces");
         return None;
     };
     let info = adapter.get_info();
@@ -259,11 +353,7 @@ mod tests {
     /// software renderer (or nothing) leaves the choice to wgpu.
     #[test]
     fn a_graphics_card_is_taken_first_and_a_software_renderer_is_not() {
-        let Some(egui_wgpu::WgpuSetup::CreateNew(new)) =
-            Some(native_options(egui::ViewportBuilder::default()).wgpu_options.wgpu_setup)
-        else {
-            return; // Windows with a graphics card: already chosen.
-        };
+        let new = wgpu_setup();
         assert!(!new.instance_descriptor.flags.intersects(meshgrove_render::UNUSED_INSTANCE_FLAGS));
         // The thumbnails' renderer asks the same backends for the adapter they prefer.
         let backend = wgpu::Backends::PRIMARY;
@@ -274,6 +364,7 @@ mod tests {
                 assert_ne!(device.adapter.get_info().device_type, wgpu::DeviceType::Cpu);
                 assert_eq!(device.device.limits().max_texture_dimension_2d, 8192, "the limits egui asks for");
             }
+            (Some(_), None) if cfg!(target_os = "linux") => eprintln!("several graphics cards"),
             (Some(kind), None) => panic!("a {kind:?} adapter was not taken"),
         }
     }

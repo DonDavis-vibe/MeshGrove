@@ -502,16 +502,25 @@ pub const UNUSED_INSTANCE_FLAGS: wgpu::InstanceFlags = wgpu::InstanceFlags::VALI
 
 /// A device on the adapter of `instance` (its backends) that a graphics card drives, the one
 /// `power` prefers, made with `descriptor`; `None` where those backends find only a software
-/// renderer or none at all, or the device cannot be made.
+/// renderer or none at all, or the device cannot be made. With `only_card` also `None` where
+/// they find more than one card.
 ///
 /// For a window that should take one graphics interface where it can, and leave the choice
 /// among all of them to wgpu where it cannot.
 pub fn graphics_card_device(
     instance: wgpu::InstanceDescriptor,
     power: wgpu::PowerPreference,
+    only_card: bool,
     descriptor: &dyn Fn(&wgpu::Adapter) -> wgpu::DeviceDescriptor<'static>,
 ) -> Option<(wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::new(instance);
+    let card = |adapter: &wgpu::Adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu;
+    if only_card {
+        let cards = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        if cards.iter().filter(|a| card(a)).count() != 1 {
+            return None;
+        }
+    }
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: power,
         force_fallback_adapter: false,
@@ -519,7 +528,7 @@ pub fn graphics_card_device(
         apply_limit_buckets: false,
     }))
     .ok()?;
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+    if !card(&adapter) {
         return None;
     }
     let (device, queue) = pollster::block_on(adapter.request_device(&descriptor(&adapter))).ok()?;
