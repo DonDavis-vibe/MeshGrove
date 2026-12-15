@@ -7,6 +7,21 @@ Video, screenshots and every download at a glance: [meshgrove.redneck-design.de]
 
 ## Highlights
 
+**Models open much quicker** (new in 0.16)
+
+- A large STL file is read by several threads that write its triangles straight to where the graphics card fetches them. Before, one thread moved them through memory some eight times. Every other format reaches the card the same way once it is read.
+- The graphics come up from the program's first moment, beside the reading of the model instead of after the window.
+- A large binary STL on a slow drive shows while it is still being read, and fills in. You can turn and zoom it meanwhile.
+- On Windows the window no longer opens empty and fades in: it is there at once, with the model in it. A start also no longer spends 65 ms on translating a part of the interface's shader that no window uses.
+- Until the model shows, from 0.15 to 0.16, the file in the system's cache:
+
+| | small | 116 MiB | 500 MB | 1 GB |
+|---|---|---|---|---|
+| Linux, GeForce RTX 3070 Ti | 0.30 → 0.24 s | 0.38 → 0.27 s | 0.79 → 0.32 s | 1.40 → 0.37 s |
+| Windows 11 in a virtual machine, no graphics card | 0.51 → 0.25 s | 1.04 → 0.41 s | 3.24 → 0.73 s | 6.04 → 1.22 s |
+
+- Fixed: closing a window while its model was still loading could crash Meshgrove on Linux with NVIDIA's driver.
+
 **One-click updates on Linux too** (new in 0.15)
 
 - With the .deb or .rpm, *Install* in the update window downloads and checks the new package and hands it to your system's package manager (PackageKit, which Discover, GNOME Software and Ubuntu's App Center use). The system asks for your password in its own window; Meshgrove never sees it. Then *Restart now*. Where PackageKit is missing, the window shows the command as before.
