@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use glam::Vec3;
 
 /// A triangle mesh in model units (millimetres for 3D-printing files), Z-up.
@@ -36,6 +38,41 @@ impl Aabb {
     }
 }
 
+/// The box around points that come a few at a time, perhaps on several threads: each has its
+/// own, [`Extent::join`] puts them together. Points that are not finite do not count.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Extent {
+    min: Vec3,
+    max: Vec3,
+}
+
+impl Default for Extent {
+    fn default() -> Extent {
+        Extent { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY }
+    }
+}
+
+impl Extent {
+    #[inline]
+    pub fn add(&mut self, point: [f32; 3]) {
+        let p = Vec3::from(point);
+        if p.is_finite() {
+            self.min = self.min.min(p);
+            self.max = self.max.max(p);
+        }
+    }
+
+    pub fn join(&mut self, other: Extent) {
+        self.min = self.min.min(other.min);
+        self.max = self.max.max(other.max);
+    }
+
+    /// `None` as long as there was no finite point.
+    pub fn bounds(&self) -> Option<Aabb> {
+        (self.min.x <= self.max.x).then_some(Aabb { min: self.min, max: self.max })
+    }
+}
+
 impl Mesh {
     /// Multiplies every coordinate by `factor` (a change of unit).
     pub fn scale(&mut self, factor: f32) {
@@ -69,23 +106,23 @@ impl Mesh {
 
     /// Bounding box over all finite vertices; `None` for empty or all-garbage meshes.
     pub fn bounds(&self) -> Option<Aabb> {
-        let mut min = Vec3::splat(f32::INFINITY);
-        let mut max = Vec3::splat(f32::NEG_INFINITY);
-        for p in &self.positions {
-            let v = Vec3::from(*p);
-            if v.is_finite() {
-                min = min.min(v);
-                max = max.max(v);
-            }
+        let mut extent = Extent::default();
+        for &p in &self.positions {
+            extent.add(p);
         }
-        (min.x <= max.x).then_some(Aabb { min, max })
+        extent.bounds()
     }
 
     /// Flattens to a triangle soup, the layout the renderer uploads (flat shading needs no sharing).
     pub fn to_soup(&self) -> Vec<[f32; 3]> {
+        self.soup().into_owned()
+    }
+
+    /// [`Mesh::to_soup`] without a copy for a mesh that is one already.
+    pub fn soup(&self) -> Cow<'_, [[f32; 3]]> {
         match &self.indices {
-            None => self.positions.clone(),
-            Some(idx) => idx.iter().map(|&i| self.positions[i as usize]).collect(),
+            None => Cow::Borrowed(&self.positions),
+            Some(idx) => Cow::Owned(idx.iter().map(|&i| self.positions[i as usize]).collect()),
         }
     }
 

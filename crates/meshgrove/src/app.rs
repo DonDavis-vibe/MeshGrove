@@ -359,7 +359,7 @@ impl App {
             scan_pending: false,
             scan_refreshed: Instant::now(),
             model: ModelStatus::Idle,
-            meshes: MeshStore::new(rs.device.clone(), cc.egui_ctx.clone()),
+            meshes: MeshStore::new(rs.into(), cc.egui_ctx.clone()),
             turntable: Turntable::default(),
             plates: None,
             selection_changed: Instant::now(),

@@ -25,6 +25,7 @@ mod proposals;
 mod screenshot;
 mod spacemouse;
 mod startup;
+mod stl_load;
 mod text_preview;
 mod thumbs;
 mod ui;

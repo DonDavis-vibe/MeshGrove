@@ -66,7 +66,7 @@ impl HeadlessRenderer {
 
     /// Renders `mesh` into a `size`×`size` image with straight (non-premultiplied) alpha.
     pub fn render(&self, mesh: &Mesh, size: u32, view: &ViewParams) -> Result<RgbaImage, RenderError> {
-        let gpu_mesh = self.renderer.upload(&self.device, mesh).ok_or(RenderError::EmptyMesh)?;
+        let gpu_mesh = self.renderer.upload(&self.device, &self.queue, mesh).ok_or(RenderError::EmptyMesh)?;
         self.renderer.render_image(&self.device, &self.queue, &gpu_mesh, view, size, size)
     }
 }
@@ -178,7 +178,7 @@ mod tests {
         let smooth = gpu.renderer.smooth();
         let renderer = Renderer::with(device, smooth, true);
         assert!(renderer.software());
-        let mesh = renderer.upload(device, &Mesh::cube(20.0)).unwrap();
+        let mesh = renderer.upload(device, queue, &Mesh::cube(20.0)).unwrap();
         let view = ViewParams::default();
         let half = |image: &RgbaImage| image.pixels().filter(|p| p[3] != 0 && p[3] != 255).count();
         let covered = |image: &RgbaImage| image.pixels().filter(|p| p[3] == 255).count();
@@ -225,7 +225,7 @@ mod tests {
         let n = cube.triangle_count();
         cube.colors = Some((0..n).map(|i| if i < n / 2 { [230, 30, 30, 255] } else { [30, 30, 230, 255] }).collect());
         let pictures = [&filled, &usual].map(|gpu| {
-            let mesh = gpu.renderer.upload(&gpu.device, &cube).unwrap();
+            let mesh = gpu.renderer.upload(&gpu.device, &gpu.queue, &cube).unwrap();
             let before = gpu.renderer.render_image(&gpu.device, &gpu.queue, &mesh, &view, 128, 128).unwrap();
             assert!(mesh.tint_triangles(&gpu.queue, &[0, 1, 2], [20, 200, 20, 255]));
             let after = gpu.renderer.render_image(&gpu.device, &gpu.queue, &mesh, &view, 128, 128).unwrap();

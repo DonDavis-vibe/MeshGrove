@@ -113,7 +113,7 @@ impl ViewerApp {
         let app = ViewerApp {
             title,
             windows,
-            meshes: MeshStore::with_head_start(rs.device.clone(), cc.egui_ctx.clone(), head),
+            meshes: MeshStore::with_head_start(rs.into(), cc.egui_ctx.clone(), head),
             checks: ShownChecks::start(cc.egui_ctx.clone()),
             renderer,
             printers,

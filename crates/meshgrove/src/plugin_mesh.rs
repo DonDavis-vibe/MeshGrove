@@ -12,15 +12,9 @@ use meshgrove_plugin_api::MeshData;
 use meshgrove_plugin_api::ui::{Event, MeshHit, MeshPaint, StrokePhase};
 use meshgrove_render::{GpuMesh, default_model_color, upload_soup};
 
+pub use crate::meshes::Gpu;
 use crate::ui::paint::{self, Tool};
 use crate::ui::viewer::{PaintMode, SurfaceHit};
-
-/// The device and queue a worker uploads with.
-#[derive(Clone)]
-pub struct Gpu {
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
-}
 
 /// A plugin's mesh, ready to show.
 pub struct PreparedMesh {
@@ -41,9 +35,9 @@ impl PreparedMesh {
     }
 
     /// Uploads it (when the worker could not): with colour buffers, for overlays and tints.
-    pub fn upload(&self, device: &wgpu::Device) -> GpuMesh {
+    pub fn upload(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> GpuMesh {
         let plain = vec![default_model_color(); self.soup.len()];
-        upload_soup(device, &self.soup, self.bounds, Some(&plain))
+        upload_soup(device, queue, &self.soup, self.bounds, Some(&plain))
     }
 }
 
@@ -62,7 +56,7 @@ pub fn prepare(data: &MeshData, gpu: Option<&Gpu>) -> Option<PreparedMesh> {
     let tree = Arc::new(Bvh::build(&soup));
     let mut prepared = PreparedMesh { soup: Arc::new(soup), centre, bounds, tree, gpu: None };
     if let Some(gpu) = gpu {
-        prepared.gpu = Some(Arc::new(prepared.upload(&gpu.device)));
+        prepared.gpu = Some(Arc::new(prepared.upload(&gpu.device, &gpu.queue)));
     }
     Some(prepared)
 }

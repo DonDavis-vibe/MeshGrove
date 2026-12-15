@@ -1,6 +1,8 @@
 // Flat-shaded mesh. Normals come from screen-space derivatives, so the vertex
 // buffer only holds positions and the (often wrong) STL normals are ignored.
 // Coloured meshes (3MF filaments, materials) add an sRGB colour per vertex.
+// The vertex buffers hold the coordinates of the model's file; the mesh's centre is taken from
+// them here.
 // Wireframe: every triangle has three vertices of its own, so the number of a vertex
 // says which corner it is, and that is all it takes to find the triangle's edges.
 
@@ -11,6 +13,7 @@ struct Uniforms {
     key_dir: vec4<f32>,      // xyz = direction *towards* the key light (world)
     fill_dir: vec4<f32>,
     wire: vec4<f32>,         // x = width of the triangles' edges in pixels, 0 for none
+    origin: vec4<f32>,       // xyz = the mesh's centre in its vertex buffers: 0 in the world
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -30,8 +33,8 @@ fn corner_of(index: u32) -> vec3<f32> {
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32, @location(0) pos: vec3<f32>) -> VsOut {
     var out: VsOut;
-    out.world = pos;
-    out.clip = u.view_proj * vec4<f32>(pos, 1.0);
+    out.world = pos - u.origin.xyz;
+    out.clip = u.view_proj * vec4<f32>(out.world, 1.0);
     out.color = u.base_color.rgb;
     out.corner = corner_of(index);
     return out;
@@ -50,8 +53,8 @@ fn vs_colored(
     @location(1) color: vec4<f32>,
 ) -> VsOut {
     var out: VsOut;
-    out.world = pos;
-    out.clip = u.view_proj * vec4<f32>(pos, 1.0);
+    out.world = pos - u.origin.xyz;
+    out.clip = u.view_proj * vec4<f32>(out.world, 1.0);
     out.color = srgb_to_linear(color.rgb);
     out.corner = corner_of(index);
     return out;

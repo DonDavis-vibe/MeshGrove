@@ -229,7 +229,7 @@ pub fn draw_mouse(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 6.0, ui.visuals().extreme_bg_color);
     let mesh = mouse_mesh(motion, motion.map(|v| v.abs() > 0.08));
-    let (Some(bounds), Some(gpu)) = (mesh.bounds(), renderer.upload(&rs.device, &mesh)) else { return };
+    let (Some(bounds), Some(gpu)) = (mesh.bounds(), renderer.upload(&rs.device, &rs.queue, &mesh)) else { return };
     let (w, h) = pixel_size(ui.ctx(), rect);
     // Sharpen the edges: render at twice the size, the display scales it down.
     target.ensure_size(rs, renderer, w * 2, h * 2);
@@ -363,7 +363,7 @@ impl MouseSettings {
         painter.rect_filled(rect, 6.0, ui.visuals().extreme_bg_color);
         if self.cube.is_none() {
             self.cube = renderer
-                .upload(&rs.device, &Mesh::cube(2.0))
+                .upload(&rs.device, &rs.queue, &Mesh::cube(2.0))
                 .map(|mesh| ResultCube { mesh: Arc::new(mesh), view: OffscreenView::default() });
         }
         let Some(cube) = &mut self.cube else { return };

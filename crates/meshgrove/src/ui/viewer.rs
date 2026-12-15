@@ -1413,12 +1413,12 @@ mod tests {
             // A cube on the GPU when there is one, so the strokes hit something and get tinted.
             let gpu = meshgrove_render::HeadlessRenderer::new().ok();
             if let Some(gpu) = &gpu {
-                let (device, _, _) = gpu.parts();
+                let (device, queue, _) = gpu.parts();
                 let soup: Vec<[f32; 3]> =
                     meshgrove_core::Mesh::cube(20.0).to_soup().into_iter().map(|p| p.map(|c| c - 10.0)).collect();
                 let bounds = Aabb { min: Vec3::splat(-10.0), max: Vec3::splat(10.0) };
                 let colors = vec![meshgrove_render::default_model_color(); soup.len()];
-                let mesh = meshgrove_render::upload_soup(device, &soup, bounds, Some(&colors));
+                let mesh = meshgrove_render::upload_soup(device, queue, &soup, bounds, Some(&colors));
                 let tree = Arc::new(Bvh::build(&soup));
                 viewer.update_mesh(Arc::new(mesh), MeshSource::Memory { name: "cube".into(), soup: Arc::new(soup) });
                 viewer.set_picking(Some(tree));
@@ -1527,7 +1527,7 @@ mod tests {
                 meshgrove_core::Mesh::cube(20.0).to_soup().into_iter().map(|p| p.map(|c| c - 10.0)).collect();
             let bounds = Aabb { min: Vec3::splat(-10.0), max: Vec3::splat(10.0) };
             let colors = vec![meshgrove_render::default_model_color(); soup.len()];
-            let mesh = meshgrove_render::upload_soup(device, &soup, bounds, Some(&colors));
+            let mesh = meshgrove_render::upload_soup(device, queue, &soup, bounds, Some(&colors));
             let tree = Arc::new(Bvh::build(&soup));
             viewer.update_mesh(Arc::new(mesh), MeshSource::Memory { name: "cube".into(), soup: Arc::new(soup) });
             viewer.set_picking(Some(tree));

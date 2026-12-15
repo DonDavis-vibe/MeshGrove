@@ -108,7 +108,7 @@ fn triangle_colours_change_after_the_upload() {
     let soup: Vec<[f32; 3]> = cube.to_soup().into_iter().map(|p| (glam::Vec3::from(p) - centre).to_array()).collect();
     let bounds = meshgrove_core::Aabb { min: bounds.min - centre, max: bounds.max - centre };
     let plain = vec![default_model_color(); soup.len()];
-    let mesh = upload_soup(device, &soup, bounds, Some(&plain));
+    let mesh = upload_soup(device, queue, &soup, bounds, Some(&plain));
     assert_eq!(mesh.triangle_count, 12);
     let view = ViewParams::default();
     let picture = |mesh| renderer.render_image(device, queue, mesh, &view, 128, 128).unwrap();
@@ -126,7 +126,7 @@ fn triangle_colours_change_after_the_upload() {
     let (red, blue, _) = tally(&picture(&mesh));
     assert!(red > 100 && blue > 500, "{red} {blue}");
     // A mesh uploaded without colours has none to change.
-    let bare = upload_soup(device, &soup, bounds, None);
+    let bare = upload_soup(device, queue, &soup, bounds, None);
     assert!(!bare.set_triangle_colors(queue, &[[230, 30, 30, 255]; 12]) && !bare.tint_triangles(queue, &[0], [0; 4]));
 }
 
