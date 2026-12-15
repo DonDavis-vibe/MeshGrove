@@ -100,7 +100,7 @@ impl Turntable {
 
         let painter = ui.painter().with_clip_rect(clip);
         match store.request(&tile.path, tile.kind, None) {
-            MeshState::Loading => {
+            MeshState::Loading | MeshState::Growing(_) => {
                 let spinner =
                     Rect::from_min_size(tile.image_rect.right_top() + egui::vec2(-22.0, 4.0), egui::vec2(18.0, 18.0));
                 super::loading::paint_at(ui, spinner, egui::Id::unique("tile-loading"));

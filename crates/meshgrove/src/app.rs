@@ -2365,6 +2365,12 @@ impl App {
                 self.set_viewer_mesh(None);
                 self.model = ModelStatus::Loading;
             }
+            MeshState::Growing(mesh) => {
+                let source = MeshSource::File { path, kind, plate: self.viewer_plate };
+                self.preview_viewer.grow_mesh(mesh.clone(), source.clone());
+                self.viewer.grow_mesh(mesh.clone(), source);
+                self.model = ModelStatus::Loading;
+            }
             MeshState::Failed(e) => {
                 let e = e.clone();
                 self.set_viewer_mesh(None);
@@ -3227,7 +3233,7 @@ impl App {
                     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     match &self.model {
-                        ModelStatus::Loading => {
+                        ModelStatus::Loading if !self.preview_viewer.has_mesh() => {
                             child.centered_and_justified(|ui| crate::ui::loading::mark_sized(ui, 44.0));
                         }
                         ModelStatus::Failed(e) => {

@@ -50,7 +50,7 @@ impl OffscreenView {
         let mut encoder =
             rs.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("meshgrove offscreen") });
         renderer.draw_fitted(&rs.queue, &mut encoder, target, mesh, bounds, view);
-        rs.queue.submit([encoder.finish()]);
+        mesh.submit(&rs.queue, encoder);
     }
 
     /// The texture egui shows, once there is a target.

@@ -103,6 +103,11 @@ impl ModelWindow {
         matches!(self.model, ModelStatus::Ready(_))
     }
 
+    /// Whether a part of the model is shown while the rest is read.
+    pub fn growing(&self) -> bool {
+        self.viewer.has_mesh() && matches!(self.model, ModelStatus::Loading)
+    }
+
     /// Says this in place of the mouse hints for a while.
     pub fn notify(&mut self, text: String) {
         self.notice = Some((text, Instant::now() + NOTICE));
@@ -306,13 +311,13 @@ impl ModelWindow {
             ui.add_space(2.0);
         });
         egui::CentralPanel::default().show(ui, |ui| match &self.model {
-            ModelStatus::Loading | ModelStatus::Idle => {
+            ModelStatus::Loading | ModelStatus::Idle if !self.viewer.has_mesh() => {
                 ui.centered_and_justified(|ui| crate::ui::loading::mark_sized(ui, 44.0));
             }
             ModelStatus::Failed(e) => {
                 ui.centered_and_justified(|ui| ui.colored_label(ui.visuals().error_fg_color, e));
             }
-            ModelStatus::Ready(_) => {
+            _ => {
                 if let Some(message) = self.viewer.ui(ui, cx.render_state, cx.renderer) {
                     actions.push(WindowAction::Message(message));
                 }
@@ -326,6 +331,10 @@ impl ModelWindow {
         match meshes.request(&path, kind, self.plate) {
             MeshState::Loading => {
                 self.viewer.set_mesh(None);
+                self.model = ModelStatus::Loading;
+            }
+            MeshState::Growing(mesh) => {
+                self.viewer.grow_mesh(mesh.clone(), MeshSource::File { path, kind, plate: self.plate });
                 self.model = ModelStatus::Loading;
             }
             MeshState::Failed(e) => {

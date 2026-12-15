@@ -1,7 +1,7 @@
 use glam::{Mat4, Quat, Vec2, Vec3};
 use meshgrove_core::{Aabb, Mesh};
 use std::borrow::Cow;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::upload::upload_around;
 
@@ -91,6 +91,8 @@ pub struct GpuMesh {
     /// Bounds in the recentred coordinates.
     pub bounds: Aabb,
     pub triangle_count: usize,
+    /// More triangles are on their way into the vertex buffers: held while some go there.
+    pub(crate) filling: Option<Arc<Mutex<()>>>,
 }
 
 /// The model colour of [`ViewParams::default`] as sRGB bytes: what a mesh with colours of its
@@ -111,6 +113,16 @@ impl GpuMesh {
     /// GPU memory used by the vertex buffers.
     pub fn byte_size(&self) -> usize {
         self.chunks.iter().map(|c| c.vertices as usize * if c.colors.is_some() { 16 } else { 12 }).sum()
+    }
+
+    /// Submits `encoder`, in which this mesh was drawn. Not with the queue itself: between
+    /// making a submission ready and sending it wgpu lets others write to the same buffers, and
+    /// what they write is then taken for not there yet and cleared, after it arrived. A mesh
+    /// that is still being filled waits for its turn here.
+    pub fn submit(&self, queue: &wgpu::Queue, encoder: wgpu::CommandEncoder) -> wgpu::SubmissionIndex {
+        let drawing = encoder.finish();
+        let _turn = self.filling.as_ref().map(|turn| turn.lock().unwrap_or_else(|p| p.into_inner()));
+        queue.submit([drawing])
     }
 
     /// Whether the mesh brings its own colours (and ignores `ViewParams::model_color`).
@@ -421,8 +433,8 @@ impl Renderer {
         }
     }
 
-    /// Records one draw of `mesh` into `target`. The uniform write goes through the queue,
-    /// so draw a given target at most once per submission.
+    /// Records one draw of `mesh` into `target`, to be sent with [`GpuMesh::submit`]. The
+    /// uniform write goes through the queue, so draw a given target at most once per submission.
     pub fn draw(
         &self,
         queue: &wgpu::Queue,

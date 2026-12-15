@@ -22,6 +22,10 @@ pub fn viewable(kind: Kind) -> bool {
 const VRAM_BUDGET: usize = 1536 << 20;
 /// Older requests beyond this are dropped: the user has moved on.
 const MAX_PENDING: usize = 4;
+/// A model that takes longer than this to load is shown while it does (one that is there
+/// sooner would only flicker), and then this often as far as it got.
+const SHOW_EARLY: Duration = Duration::from_millis(150);
+const SHOW_MORE: Duration = Duration::from_millis(60);
 
 pub struct ModelInfo {
     pub triangles: usize,
@@ -63,6 +67,9 @@ pub struct Loaded {
 
 pub enum MeshState {
     Loading,
+    /// As far as it is read: a big model on a slow disk. More of it shows in the same mesh as
+    /// it arrives, and a new one comes when its box grows; its facts are not known yet.
+    Growing(Arc<GpuMesh>),
     Ready(Loaded),
     Failed(String),
 }
@@ -79,7 +86,7 @@ type Pending = Arc<(Mutex<Vec<(MeshKey, Kind)>>, Condvar)>;
 pub struct MeshStore {
     slots: HashMap<MeshKey, Slot>,
     pending: Pending,
-    results: Receiver<(MeshKey, Result<Loaded, String>)>,
+    news: Receiver<(MeshKey, MeshState)>,
     frame: u64,
 }
 
@@ -113,20 +120,19 @@ impl HeadStart {
         HeadStart { key: (path.to_path_buf(), None), kind, reading, began }
     }
 
-    /// Waits for the model and uploads it.
-    fn finish(self, gpu: &Gpu) -> (MeshKey, Result<Loaded, String>) {
+    /// Waits for the model and uploads it; `show` gets it before all of it is there.
+    fn finish(self, gpu: &Gpu, show: &dyn Fn(GpuMesh)) -> Result<Loaded, String> {
         let path = &self.key.0;
-        let loaded = match self.reading {
-            Reading::Stl(stl) => finish_stl(stl, path, gpu, self.began),
+        match self.reading {
+            Reading::Stl(stl) => finish_stl(stl, path, gpu, self.began, show),
             Reading::Whole(read) => match read.recv() {
                 Ok((read, read_ms)) => read.map(|(prepared, info)| upload(&prepared, info, gpu)).inspect(|loaded| {
                     log_loaded(path, loaded, read_ms, self.began);
                 }),
                 // Its thread never ran: read now, as any other model.
-                Err(_) => load(path, self.kind, None, gpu),
+                Err(_) => load(path, self.kind, None, gpu, show),
             },
-        };
-        (self.key, loaded)
+        }
     }
 }
 
@@ -166,18 +172,28 @@ impl MeshStore {
     /// As [`MeshStore::new`], with a model whose reading began before (see [`HeadStart`]).
     pub fn with_head_start(gpu: Gpu, ctx: egui::Context, head: Option<HeadStart>) -> MeshStore {
         let pending: Pending = Arc::default();
-        let (tx, results) = unbounded();
+        let (tx, news) = unbounded();
         let queue = pending.clone();
         // Asked for from the first frame on: it is on its way already.
         let slots = head.iter().map(|h| (h.key.clone(), Slot { state: MeshState::Loading, last_used: 0 })).collect();
         std::thread::Builder::new()
             .name("mesh-loader".into())
             .spawn(move || {
+                let send = |key: &MeshKey, state: MeshState| {
+                    let sent = tx.send((key.clone(), state)).is_ok();
+                    ctx.request_repaint();
+                    sent
+                };
+                let state = |result| match result {
+                    Ok(loaded) => MeshState::Ready(loaded),
+                    Err(e) => MeshState::Failed(e),
+                };
                 if let Some(head) = head {
-                    if tx.send(head.finish(&gpu)).is_err() {
+                    let key = head.key.clone();
+                    let show = |part| _ = send(&key, MeshState::Growing(Arc::new(part)));
+                    if !send(&key, state(head.finish(&gpu, &show))) {
                         return;
                     }
-                    ctx.request_repaint();
                 }
                 loop {
                     let (key, kind) = {
@@ -190,25 +206,20 @@ impl MeshStore {
                             q = wake.wait(q).unwrap();
                         }
                     };
-                    let result = load(&key.0, kind, key.1, &gpu);
-                    if tx.send((key, result)).is_err() {
+                    let show = |part| _ = send(&key, MeshState::Growing(Arc::new(part)));
+                    if !send(&key, state(load(&key.0, kind, key.1, &gpu, &show))) {
                         return;
                     }
-                    ctx.request_repaint();
                 }
             })
             .expect("spawning mesh loader");
-        MeshStore { slots, pending, results, frame: 0 }
+        MeshStore { slots, pending, news, frame: 0 }
     }
 
-    /// Call once per frame before any `request`: collects finished loads and evicts.
+    /// Call once per frame before any `request`: collects what was loaded and evicts.
     pub fn begin_frame(&mut self) {
         self.frame += 1;
-        while let Ok((key, result)) = self.results.try_recv() {
-            let state = match result {
-                Ok(loaded) => MeshState::Ready(loaded),
-                Err(e) => MeshState::Failed(e),
-            };
+        while let Ok((key, state)) = self.news.try_recv() {
             self.slots.insert(key, Slot { state, last_used: self.frame });
         }
         self.evict();
@@ -240,37 +251,37 @@ impl MeshStore {
     /// Drops the loaded models whose path matches, so they load again (after a setting that
     /// changes how they are read).
     pub fn forget_where(&mut self, matches: impl Fn(&Path) -> bool) {
-        self.slots.retain(|(path, _), slot| matches!(slot.state, MeshState::Loading) || !matches(path));
+        let loading = |slot: &Slot| matches!(slot.state, MeshState::Loading | MeshState::Growing(_));
+        self.slots.retain(|(path, _), slot| loading(slot) || !matches(path));
     }
 
     fn evict(&mut self) {
-        let mut used: usize = self.slots.values().filter_map(|s| ready_bytes(&s.state)).sum();
+        let bytes = |slot: &Slot| match &slot.state {
+            MeshState::Ready(loaded) => loaded.mesh.byte_size(),
+            MeshState::Growing(mesh) => mesh.byte_size(),
+            _ => 0,
+        };
+        let mut used: usize = self.slots.values().map(bytes).sum();
         while used > VRAM_BUDGET {
             let victim = self
                 .slots
                 .iter()
-                .filter(|(_, s)| s.last_used < self.frame && ready_bytes(&s.state).is_some())
+                .filter(|(_, s)| s.last_used < self.frame && matches!(s.state, MeshState::Ready(_)))
                 .min_by_key(|(_, s)| s.last_used)
                 .map(|(p, _)| p.clone());
             let Some(victim) = victim else { break };
             if let Some(slot) = self.slots.remove(&victim) {
-                used -= ready_bytes(&slot.state).unwrap_or(0);
+                used -= bytes(&slot);
             }
         }
     }
 }
 
-fn ready_bytes(state: &MeshState) -> Option<usize> {
-    match state {
-        MeshState::Ready(l) => Some(l.mesh.byte_size()),
-        _ => None,
-    }
-}
-
-fn load(path: &Path, kind: Kind, plate: Option<usize>, gpu: &Gpu) -> Result<Loaded, String> {
+/// Loads a model; `show` gets it before all of it is there, where that takes a while.
+fn load(path: &Path, kind: Kind, plate: Option<usize>, gpu: &Gpu, show: &dyn Fn(GpuMesh)) -> Result<Loaded, String> {
     let began = Instant::now();
     if let Some(stl) = stl_in_parts(path, kind) {
-        return finish_stl(stl, path, gpu, began);
+        return finish_stl(stl, path, gpu, began, show);
     }
     let (mesh, info) = read(path, kind, plate)?;
     let read_ms = began.elapsed().as_millis();
@@ -287,12 +298,17 @@ fn stl_in_parts(path: &Path, kind: Kind) -> Option<StlLoad> {
     Some(StlLoad::start(file, meshgrove_core::config::model_units().scale()))
 }
 
-fn finish_stl(stl: StlLoad, path: &Path, gpu: &Gpu, began: Instant) -> Result<Loaded, String> {
+fn finish_stl(stl: StlLoad, path: &Path, gpu: &Gpu, began: Instant, show: &dyn Fn(GpuMesh)) -> Result<Loaded, String> {
     stl.give(&gpu.device, &gpu.queue);
+    let mut patience = SHOW_EARLY;
     let done = loop {
-        if let Some(done) = stl.wait(Duration::from_secs(3600)) {
+        if let Some(done) = stl.wait(patience) {
             break done?;
         }
+        if let Some(mesh) = stl.so_far(SHOW_EARLY) {
+            show(mesh);
+        }
+        patience = SHOW_MORE;
     };
     let info = ModelInfo { triangles: stl.triangles(), size_mm: done.size_mm, ..ModelInfo::plain() };
     let loaded = Loaded { mesh: Arc::new(done.mesh), info: Arc::new(info) };

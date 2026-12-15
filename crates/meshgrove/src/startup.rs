@@ -55,6 +55,12 @@ pub fn first_frame() {
     });
 }
 
+/// A part of the first model is drawn, the rest is being read: noted once.
+pub fn first_part() {
+    static NOTED: std::sync::Once = std::sync::Once::new();
+    NOTED.call_once(|| mark("first part of the model drawn"));
+}
+
 /// The first model is drawn into a frame: noted once. Asks for one more frame, whose
 /// beginning says when this one reached the screen ([`frame_begins`]).
 pub fn first_model(ctx: &egui::Context) {

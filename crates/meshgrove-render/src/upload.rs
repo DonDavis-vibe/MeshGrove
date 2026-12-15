@@ -8,8 +8,8 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use glam::Vec3;
 use meshgrove_core::Aabb;
@@ -33,6 +33,9 @@ pub struct MeshUpload {
     triangles: usize,
     buffers: Vec<wgpu::Buffer>,
     in_flight: Mutex<VecDeque<wgpu::SubmissionIndex>>,
+    /// Held while a block is sent, and while a drawing of the unfinished mesh is
+    /// ([`GpuMesh::submit`]).
+    turn: Arc<Mutex<()>>,
     /// On a software renderer the program fills the buffers themselves
     /// ([`crate::device_features`]): how many blocks of each are still to be written.
     direct: Option<Vec<AtomicUsize>>,
@@ -73,6 +76,7 @@ impl MeshUpload {
             triangles,
             buffers,
             in_flight: Mutex::default(),
+            turn: Arc::default(),
             direct: direct.then(|| chunks().map(|n| AtomicUsize::new(n.div_ceil(BLOCK))).collect()),
         }
     }
@@ -102,8 +106,11 @@ impl MeshUpload {
         }
         let mut view = self.queue.write_buffer_with(buffer, at, size)?;
         let filled = fill(view.slice(..).into_chunks().0);
-        drop(view);
-        let sent = self.queue.submit([]);
+        let sent = {
+            let _turn = self.turn.lock().unwrap_or_else(|p| p.into_inner());
+            drop(view);
+            self.queue.submit([])
+        };
         // Waits for the oldest block once enough are on their way: its memory is free again then.
         let oldest = {
             let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
@@ -116,11 +123,16 @@ impl MeshUpload {
         Some(filled)
     }
 
-    /// The mesh these blocks make, `bounds` being the box around its points as they were
-    /// written. Once all are written, or before ([`MeshUpload::shows_early`]): what is written
-    /// later shows in the mesh all the same.
+    /// The mesh these blocks make, once all are written; `bounds` is the box around its points
+    /// as they were written.
     pub fn mesh(&self, bounds: Aabb) -> GpuMesh {
         self.mesh_around(bounds.center(), bounds)
+    }
+
+    /// The mesh while blocks are missing ([`MeshUpload::shows_early`]), as it will stand in
+    /// `bounds`. What is written later shows in it all the same.
+    pub fn mesh_so_far(&self, bounds: Aabb) -> GpuMesh {
+        GpuMesh { filling: Some(self.turn.clone()), ..self.mesh(bounds) }
     }
 
     fn mesh_around(&self, origin: Vec3, bounds: Aabb) -> GpuMesh {
@@ -137,6 +149,7 @@ impl MeshUpload {
             origin,
             bounds: Aabb { min: bounds.min - origin, max: bounds.max - origin },
             triangle_count: self.triangles,
+            filling: None,
         }
     }
 }
@@ -241,22 +254,63 @@ mod tests {
         vertices
     }
 
+    /// A graphics card whose vertex buffers can be read back (not those a program fills itself).
+    fn gpu() -> Option<HeadlessRenderer> {
+        match HeadlessRenderer::new() {
+            Ok(gpu) => {
+                let direct = gpu.parts().0.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
+                (!direct).then_some(gpu)
+            }
+            Err(e) if std::env::var_os("MESHGROVE_REQUIRE_GPU").is_none() => {
+                eprintln!("skipping GPU test: {e}");
+                None
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// A mesh that is drawn all the while its blocks arrive has every one of them in the end.
+    #[test]
+    fn drawing_a_mesh_loses_none_of_the_blocks_on_their_way() {
+        let Some(gpu) = gpu() else { return };
+        let (device, queue, renderer) = gpu.parts();
+        let triangles = CHUNK * 2 + 7;
+        let soup: Vec<[f32; 3]> = (0..triangles * 3).map(|i| [(i + 1) as f32, (i % 977) as f32, 1.0]).collect();
+        let corners: &[Corners] = bytemuck::cast_slice(soup.as_chunks::<3>().0);
+        let bounds = Aabb { min: Vec3::ZERO, max: Vec3::ONE };
+        let target = renderer.create_target(device, 16, 16, wgpu::TextureUsages::empty());
+        for _ in 0..8 {
+            let upload = MeshUpload::new(device, queue, triangles);
+            let (next, blocks) = (AtomicUsize::new(0), MeshUpload::blocks(triangles));
+            std::thread::scope(|s| {
+                let work = || {
+                    loop {
+                        let block = next.fetch_add(1, Ordering::Relaxed);
+                        if block >= blocks {
+                            break;
+                        }
+                        let part = &corners[MeshUpload::block(block, triangles)];
+                        upload.write(block, |mut room| room.copy_from_slice(part));
+                    }
+                };
+                let writers: Vec<_> = (0..4).map(|_| s.spawn(work)).collect();
+                while writers.iter().any(|w| !w.is_finished()) {
+                    let mesh = upload.mesh_so_far(bounds);
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    renderer.draw(queue, &mut encoder, &target, &mesh, &crate::ViewParams::default());
+                    mesh.submit(queue, encoder);
+                }
+            });
+            assert!(read_back(device, queue, &upload.mesh(bounds)) == soup, "a block is gone");
+        }
+    }
+
     /// Every triangle of a soup arrives where it belongs, whatever number of blocks and
     /// buffers it takes.
     #[test]
     fn every_block_arrives_in_its_place() {
-        let gpu = match HeadlessRenderer::new() {
-            Ok(gpu) => gpu,
-            Err(e) if std::env::var_os("MESHGROVE_REQUIRE_GPU").is_none() => {
-                eprintln!("skipping GPU test: {e}");
-                return;
-            }
-            Err(e) => panic!("{e}"),
-        };
+        let Some(gpu) = gpu() else { return };
         let (device, queue, _) = gpu.parts();
-        if device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS) {
-            return; // Such buffers cannot be read back.
-        }
         for triangles in [1, BLOCK - 1, BLOCK, BLOCK + 1, CHUNK, CHUNK + BLOCK + 7] {
             let soup: Vec<[f32; 3]> = (0..triangles * 3).map(|i| [i as f32, (i % 977) as f32, -(i as f32)]).collect();
             let bounds = Aabb { min: Vec3::ZERO, max: Vec3::ONE };

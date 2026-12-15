@@ -199,6 +199,9 @@ impl eframe::App for ViewerApp {
             }
         }
         startup::first_frame();
+        if self.windows.first().is_some_and(ModelWindow::growing) {
+            startup::first_part();
+        }
         if self.windows.first().is_some_and(ModelWindow::loaded) {
             startup::first_model(&ctx);
         }

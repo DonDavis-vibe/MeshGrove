@@ -122,7 +122,7 @@ impl Renderer {
             },
             wgpu::Extent3d { width: target.width, height: target.height, depth_or_array_layers: 1 },
         );
-        queue.submit([encoder.finish()]);
+        mesh.submit(queue, encoder);
 
         let (tx, rx) = std::sync::mpsc::channel();
         readback.map_async(wgpu::MapMode::Read, .., move |result| {

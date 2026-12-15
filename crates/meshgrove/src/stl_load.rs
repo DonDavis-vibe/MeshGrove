@@ -3,6 +3,9 @@
 //! so the model is never in memory as a whole. Before there is a graphics device (the file a
 //! start shows first is read while the graphics start) what is read waits in memory, up to a
 //! limit.
+//!
+//! What is there of a model can be shown before the rest is: a hard disk takes seconds for a
+//! big one.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
@@ -20,6 +23,12 @@ const AHEAD: usize = 128;
 const SLOW_ALONE: Duration = Duration::from_millis(14);
 /// The same for a block read beside others (under some 60 MB a second).
 const SLOW_BESIDE_OTHERS: Duration = Duration::from_millis(70);
+
+/// Where a file is looked into to learn the size of its model before all of it is read, and
+/// the triangles read at each place (4 KB). In 45 models of over 20 MB the box around these
+/// was smaller than the model's by 4 % (the middle one) to 22 % (the worst).
+const SAMPLES: usize = 32;
+const SAMPLE: usize = 80;
 
 const NO_DEVICE: &str = "the graphics device is gone";
 
@@ -52,6 +61,7 @@ struct State {
     written: usize,
     /// The box around what was read.
     extent: Extent,
+    outline: Outline,
     read_ms: u128,
     error: Option<String>,
     /// Threads still at work.
@@ -59,7 +69,20 @@ struct State {
     abandoned: bool,
 }
 
+/// The box around a few triangles from all over the file ([`SAMPLES`]).
+#[derive(Default)]
+enum Outline {
+    #[default]
+    Unknown,
+    /// The next thread to read looks for it first.
+    Wanted,
+    Looking,
+    Known(Extent),
+}
+
 enum Job {
+    /// Find the [`Outline`].
+    Sample,
     Read(usize),
     Write(usize, Vec<Corners>),
 }
@@ -130,6 +153,26 @@ impl StlLoad {
         };
         Some(Ok(Loaded { mesh: upload.mesh(bounds), size_mm: bounds.size(), read_ms: state.read_ms }))
     }
+
+    /// The model as far as it is on the graphics card: what arrives later shows in it too.
+    /// `None` if nothing is yet or the renderer cannot draw an unfinished mesh. The first call
+    /// only asks for the model's outline, unless the rest will hardly take longer than `soon`:
+    /// ask again in a moment.
+    pub fn so_far(&self, soon: Duration) -> Option<GpuMesh> {
+        let load = &*self.0;
+        let upload = load.upload.get().filter(|u| u.shows_early())?;
+        let mut state = load.state();
+        if let Outline::Known(outline) = state.outline {
+            let mut extent = outline;
+            extent.join(state.extent);
+            return extent.bounds().filter(|_| state.written > 0).map(|bounds| upload.mesh_so_far(bounds));
+        }
+        let left = load.began.elapsed() * (load.blocks - state.written) as u32 / state.written.max(1) as u32;
+        if matches!(state.outline, Outline::Unknown) && left >= soon {
+            state.outline = Outline::Wanted;
+        }
+        None
+    }
 }
 
 impl Drop for StlLoad {
@@ -161,6 +204,10 @@ impl Load {
                 self.in_turn.load(Ordering::Relaxed).then(|| self.turn.lock().unwrap_or_else(|p| p.into_inner()));
             match self.job() {
                 None => return,
+                Some(Job::Sample) => {
+                    let outline = self.sample();
+                    self.state().outline = Outline::Known(outline);
+                }
                 Some(Job::Read(block)) => {
                     let began = Instant::now();
                     self.read(block, &mut buffer);
@@ -183,6 +230,10 @@ impl Load {
             if state.error.is_some() || state.abandoned {
                 return None;
             }
+            if matches!(state.outline, Outline::Wanted) {
+                state.outline = Outline::Looking;
+                return Some(Job::Sample);
+            }
             let graphics = self.upload.get().is_some();
             if graphics && let Some((block, triangles)) = state.ahead.pop() {
                 return Some(Job::Write(block, triangles));
@@ -199,20 +250,39 @@ impl Load {
         }
     }
 
+    /// The triangle of a record in millimetres, its points added to `extent`.
+    fn triangle(&self, record: &Record, extent: &mut Extent) -> Corners {
+        let mut corners = *corners(record);
+        if self.scale != 1.0 {
+            for number in corners.as_chunks_mut::<4>().0 {
+                *number = (f32::from_le_bytes(*number) * self.scale).to_le_bytes();
+            }
+        }
+        points(&corners).into_iter().for_each(|p| extent.add(p));
+        corners
+    }
+
+    /// The box around a few triangles from all over the file.
+    fn sample(&self) -> Extent {
+        let (mut extent, mut buffer) = (Extent::default(), Vec::new());
+        let triangles = self.file.triangles();
+        for i in 0..SAMPLES {
+            let at = (2 * i + 1) * triangles / (2 * SAMPLES);
+            let read = self.file.read(at..(at + SAMPLE).min(triangles), &mut buffer, |records| {
+                records.iter().for_each(|record| _ = self.triangle(record, &mut extent));
+            });
+            if read.is_err() {
+                break; // Whoever reads the whole file says so.
+            }
+        }
+        extent
+    }
+
     /// Reads a block: to the graphics card, or into memory as long as there is none.
     fn read(&self, block: usize, buffer: &mut Vec<u8>) {
         let range = MeshUpload::block(block, self.file.triangles());
         let mut extent = Extent::default();
-        let mut triangle = |record: &Record| {
-            let mut corners = *corners(record);
-            if self.scale != 1.0 {
-                for number in corners.as_chunks_mut::<4>().0 {
-                    *number = (f32::from_le_bytes(*number) * self.scale).to_le_bytes();
-                }
-            }
-            points(&corners).into_iter().for_each(|p| extent.add(p));
-            corners
-        };
+        let mut triangle = |record: &Record| self.triangle(record, &mut extent);
         let Some(upload) = self.upload.get() else {
             let mut triangles = Vec::with_capacity(range.len());
             let read = self.file.read(range, buffer, |records| triangles.extend(records.iter().map(&mut triangle)));
@@ -259,15 +329,18 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(60);
 
-    fn gpu() -> Option<HeadlessRenderer> {
-        match HeadlessRenderer::new() {
+    /// One for all tests: the Vulkan loader does not like many coming and going at once.
+    fn gpu() -> Option<&'static HeadlessRenderer> {
+        static GPU: OnceLock<Option<HeadlessRenderer>> = OnceLock::new();
+        let start = || match HeadlessRenderer::new() {
             Ok(gpu) => Some(gpu),
             Err(e) if std::env::var_os("MESHGROVE_REQUIRE_GPU").is_none() => {
                 eprintln!("skipping GPU test: {e}");
                 None
             }
             Err(e) => panic!("{e}"),
-        }
+        };
+        GPU.get_or_init(start).as_ref()
     }
 
     /// A bumpy sheet away from the origin, as a triangle soup, with a corner that is no number.
@@ -316,6 +389,40 @@ mod tests {
             let picture = |mesh| renderer.render_image(device, queue, mesh, &view, 256, 256).unwrap();
             assert!(picture(&loaded.mesh) == picture(&usual), "{triangles} triangles, {scale}, {late} ms late");
         }
+    }
+
+    /// What is there of a model shows before the rest is, in a box that hardly changes until
+    /// the model is whole.
+    #[test]
+    fn a_model_shows_before_it_is_whole() {
+        let Some(gpu) = gpu() else { return };
+        let (device, queue, renderer) = gpu.parts();
+        if !MeshUpload::new(device, queue, 1).shows_early() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mesh = sheet(1_500_000);
+        let load = StlLoad::start(open(&dir, &mesh), 1.0);
+        assert!(load.so_far(Duration::ZERO).is_none(), "no graphics yet");
+        load.give(device, queue);
+        let mut parts = Vec::new();
+        let loaded = loop {
+            if let Some(done) = load.wait(Duration::from_micros(300)) {
+                break done.unwrap();
+            }
+            parts.extend(load.so_far(Duration::ZERO));
+        };
+        let view = ViewParams::default();
+        let picture = |mesh: &GpuMesh| renderer.render_image(device, queue, mesh, &view, 128, 128).unwrap();
+        for part in &parts {
+            assert_eq!(part.triangle_count, 1_500_000);
+            let (size, whole) = (part.bounds.size(), loaded.mesh.bounds.size());
+            assert!(size.cmple(whole).all() && size.x * 1.2 > whole.x, "{size} of {whole}");
+        }
+        // They are the same triangles: once all are there, the last part is the model.
+        let usual = picture(&upload_mesh(device, queue, &mesh).unwrap());
+        assert!(picture(&loaded.mesh) == usual);
+        assert!(!parts.is_empty(), "the model was there too soon for this test");
     }
 
     /// A file that gets shorter while it is read, and one without a single point that is a
