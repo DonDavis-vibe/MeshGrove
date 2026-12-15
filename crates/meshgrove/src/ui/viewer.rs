@@ -604,12 +604,16 @@ impl ModelViewer {
         let (w, h) = (((w as f32 * supersample) as u32).min(max), ((h as f32 * supersample) as u32).min(max));
         self.view.studio = studio;
         self.view.edges = self.edges(w as f32 / rect.width());
-        if self.offscreen.ensure_size(rs, renderer, w, h) {
-            self.dirty = true;
-        }
-        // Only re-render when something changed; the texture keeps the last frame.
-        if std::mem::take(&mut self.dirty) {
-            self.offscreen.render_fitted(rs, renderer, &mesh, &self.fitted(&mesh), &self.view);
+        // Not where egui goes over the frame again (something else in it is laid out for the first
+        // time, as in a window's first frame): nobody would see this picture.
+        if !ui.ctx().will_discard() {
+            if self.offscreen.ensure_size(rs, renderer, w, h) {
+                self.dirty = true;
+            }
+            // Only re-render when something changed; the texture keeps the last frame.
+            if std::mem::take(&mut self.dirty) {
+                self.offscreen.render_fitted(rs, renderer, &mesh, &self.fitted(&mesh), &self.view);
+            }
         }
         self.paint_bed(ui, &mesh, rect);
         self.paint_frame(ui, &mesh, rect, false);

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, unbounded};
 use meshgrove_core::Kind;
 use meshgrove_core::loaders::{self, stl::BinaryStl, threemf};
 use meshgrove_render::{BlockSender, GpuMesh, PreparedMesh};
@@ -26,6 +26,10 @@ const MAX_PENDING: usize = 4;
 /// sooner would only flicker), and then this often as far as it got.
 const SHOW_EARLY: Duration = Duration::from_millis(150);
 const SHOW_MORE: Duration = Duration::from_millis(60);
+/// The first frame waits this long for a model that had a head start and may be there any
+/// moment. Without it that frame shows an empty window, and drawing another takes longer than
+/// this where there is no graphics card.
+const FIRST_FRAME_WAITS: Duration = Duration::from_millis(40);
 
 pub struct ModelInfo {
     pub triangles: usize,
@@ -87,6 +91,8 @@ pub struct MeshStore {
     slots: HashMap<MeshKey, Slot>,
     pending: Pending,
     news: Receiver<(MeshKey, MeshState)>,
+    /// Until the first frame, if a model had a head start: what its parts are sent with.
+    head: Option<Arc<BlockSender>>,
     frame: u64,
 }
 
@@ -177,6 +183,7 @@ impl MeshStore {
         let sender = crate::startup::block_sender(&gpu);
         // Asked for from the first frame on: it is on its way already.
         let slots = head.iter().map(|h| (h.key.clone(), Slot { state: MeshState::Loading, last_used: 0 })).collect();
+        let parts = head.is_some().then(|| sender.clone());
         std::thread::Builder::new()
             .name("mesh-loader".into())
             .spawn(move || {
@@ -214,16 +221,31 @@ impl MeshStore {
                 }
             })
             .expect("spawning mesh loader");
-        MeshStore { slots, pending, news, frame: 0 }
+        MeshStore { slots, pending, news, head: parts, frame: 0 }
     }
 
     /// Call once per frame before any `request`: collects what was loaded and evicts.
     pub fn begin_frame(&mut self) {
         self.frame += 1;
-        while let Ok((key, state)) = self.news.try_recv() {
+        let mut first = self.head.take().and_then(|sender| self.head_started(&sender));
+        while let Some((key, state)) = first.take().or_else(|| self.news.try_recv().ok()) {
             self.slots.insert(key, Slot { state, last_used: self.frame });
         }
         self.evict();
+    }
+
+    /// Waits a moment for the model that had a head start ([`FIRST_FRAME_WAITS`]).
+    fn head_started(&self, sender: &BlockSender) -> Option<(MeshKey, MeshState)> {
+        let until = Instant::now() + FIRST_FRAME_WAITS;
+        while Instant::now() < until {
+            // Its parts are sent by this thread alone.
+            sender.send();
+            match self.news.recv_timeout(Duration::from_millis(1)) {
+                Err(RecvTimeoutError::Timeout) => {}
+                news => return news.ok(),
+            }
+        }
+        None
     }
 
     /// The model's state; starts loading it if it is unknown. Marks it as in use this frame.
