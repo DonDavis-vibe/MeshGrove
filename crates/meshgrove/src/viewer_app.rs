@@ -149,9 +149,9 @@ impl ViewerApp {
 
 impl eframe::App for ViewerApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        startup::frame_begins();
         let ctx = ui.ctx().clone();
         let rs = frame.wgpu_render_state().expect("wgpu renderer").clone();
+        startup::frame_begins(&ctx, &rs.device);
         appearance::follow_system(&ctx);
         let _language = appearance::language();
         let programs = &self.programs;

@@ -90,8 +90,10 @@ libc = "0.2"
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 clipboard-rs = { version = "0.3", default-features = false }
 
-# 3D mouse (SpaceMouse): the HID devices of Windows and macOS (Linux reads /dev/hidraw itself).
 [target.'cfg(windows)'.dependencies]
+# The first window shows once it has something to show (startup.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+# 3D mouse (SpaceMouse): the HID devices of Windows and macOS (Linux reads /dev/hidraw itself).
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

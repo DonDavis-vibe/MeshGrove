@@ -1,11 +1,11 @@
 //! What the main window and a start with model files alone (`viewer_app`) set up alike: the
 //! look, and the programs and printers of the settings.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use meshgrove_core::config::{Config, Program, Slicer};
 use meshgrove_core::listing;
@@ -13,7 +13,10 @@ use meshgrove_core::printer::{self, Printer};
 use meshgrove_core::{Kind, programs};
 
 use meshgrove_render::BlockSender;
+use winit::dpi::PhysicalSize;
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::window::{Window, WindowId};
 
 use crate::actions;
 use crate::meshes::Gpu;
@@ -39,13 +42,19 @@ static MODEL_DRAWN: AtomicBool = AtomicBool::new(false);
 /// A frame begins, so what the frame before drew has been handed to the screen: notes once
 /// each when that was the first frame and the first frame with the model. Call it first thing
 /// in every frame.
-pub fn frame_begins() {
+pub fn frame_begins(ctx: &egui::Context, device: &wgpu::Device) {
+    // egui may go over a frame twice before it is drawn, the first one above all.
+    if ctx.current_pass_index() > 0 {
+        return;
+    }
+    #[cfg(windows)]
+    curtain::frame(ctx, device);
+    #[cfg(not(windows))]
+    let _ = device;
     static FRAME: std::sync::Once = std::sync::Once::new();
     static MODEL: std::sync::Once = std::sync::Once::new();
     if FRAME_DRAWN.load(Ordering::Relaxed) {
-        FRAME.call_once(|| {
-            mark("first frame handed to the screen");
-        });
+        FRAME.call_once(|| mark("first frame handed to the screen"));
     }
     if MODEL_DRAWN.load(Ordering::Relaxed) {
         MODEL.call_once(|| mark("first model handed to the screen"));
@@ -111,6 +120,76 @@ impl Graphics {
     }
 }
 
+/// Windows shows a new window empty at first, and for some 200 ms lets it grow and fade in, so
+/// that the model is there and cannot be seen well. The program's first window stays behind a
+/// curtain instead until its first frame is drawn, and is then there at once. From then on it
+/// moves as any other.
+#[cfg(windows)]
+mod curtain {
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::time::Duration;
+
+    use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
+    };
+
+    /// The window is there after this time whatever happens (no frame may come for long).
+    const AT_THE_LATEST: Duration = Duration::from_millis(1000);
+
+    /// The window behind the curtain, 0 without one.
+    static WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+    /// Before the first frame, while `window` is hidden: eframe lets it show once that frame is
+    /// sent to the graphics card.
+    pub fn close(window: &winit::window::Window) {
+        let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) else { return };
+        let handle = handle.hwnd.get();
+        let later = move || {
+            std::thread::sleep(AT_THE_LATEST);
+            open();
+            set(handle, DWMWA_TRANSITIONS_FORCEDISABLED, false);
+        };
+        if std::thread::Builder::new().name("curtain".into()).spawn(later).is_ok() {
+            set(handle, DWMWA_TRANSITIONS_FORCEDISABLED, true);
+            set(handle, DWMWA_CLOAK, true);
+            WINDOW.store(handle, Ordering::Release);
+        }
+    }
+
+    /// A frame begins. With the second the window shows behind the curtain, and the first is in
+    /// it as soon as it is drawn.
+    pub fn frame(ctx: &egui::Context, device: &wgpu::Device) {
+        static FIRST: AtomicBool = AtomicBool::new(true);
+        if FIRST.swap(false, Ordering::Relaxed) {
+            ctx.request_repaint();
+        } else if WINDOW.load(Ordering::Relaxed) != 0 {
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            open();
+        }
+    }
+
+    fn open() {
+        let window = WINDOW.swap(0, Ordering::AcqRel);
+        if window != 0 {
+            set(window, DWMWA_CLOAK, false);
+            super::mark("window shown");
+        }
+    }
+
+    fn set(window: isize, attribute: DWMWINDOWATTRIBUTE, on: bool) {
+        let on = windows_sys::core::BOOL::from(on);
+        // SAFETY: the attribute is read from a BOOL that lives until the call returns. A window
+        // that is gone by then is an error Windows reports and nothing else.
+        let result = unsafe {
+            DwmSetWindowAttribute(window as _, attribute as u32, (&raw const on).cast(), size_of_val(&on) as u32)
+        };
+        if result < 0 {
+            log::debug!("the window's attribute {attribute} stays as it is: {result:#x}");
+        }
+    }
+}
+
 /// Runs the program's window (named `viewport` in its settings), drawn with wgpu on the device
 /// `graphics` made or is making, until it is closed.
 pub fn run(
@@ -137,17 +216,25 @@ pub fn run(
     // say): then a second window lets wgpu choose what can.
     let creator = Cell::new(Some(creator));
     let failed = Cell::new(None);
+    let known = Known::default();
     let device = graphics.and_then(Graphics::join).map(egui_wgpu::WgpuSetup::from);
     for setup in device.into_iter().chain([wgpu_setup().into()]) {
         let start: eframe::AppCreator<'_> = Box::new(|cc| {
             let create = creator.take().ok_or("the program has started already")?;
+            #[cfg(windows)]
+            if let Some(window) = cc.winit_window() {
+                // Its surface was made with this size a moment ago.
+                known.replace(Some((Arc::downgrade(window), window.inner_size())));
+                curtain::close(window);
+            }
             create(cc).map_err(|e| {
                 let message = e.to_string();
                 failed.set(Some(e));
                 message.into()
             })
         });
-        let mut windows = Windows(eframe::create_native("meshgrove", options(setup), start, &events));
+        let app = eframe::create_native("meshgrove", options(setup), start, &events);
+        let mut windows = Windows { app, known: &known };
         events.run_app_on_demand(&mut windows)?;
         drop(windows);
         if let Some(error) = failed.take() {
@@ -183,7 +270,23 @@ const NO_PASS: u64 = u64::MAX;
 
 /// The program's windows. Their thread sends the parts of a model as soon as it is asked to,
 /// also between two frames: waiting for the next one would make big models slower.
-struct Windows<'a>(eframe::EframeWinitApplication<'a>);
+struct Windows<'a> {
+    app: eframe::EframeWinitApplication<'a>,
+    known: &'a Known,
+}
+
+/// The program's first window and the size eframe knows it has.
+type Known = RefCell<Option<(Weak<Window>, PhysicalSize<u32>)>>;
+
+/// Whether `event` tells eframe a size it knows. While its first window opens Windows sends a
+/// few that are outdated already, and for each eframe would make the surface it draws on anew
+/// (in the size the window has, whatever the event says) and wait for the graphics card.
+fn known_size(known: &Known, window: WindowId, event: &WindowEvent) -> bool {
+    let (WindowEvent::Resized(_), Some((first, size))) = (event, &mut *known.borrow_mut()) else { return false };
+    let Some(first) = first.upgrade().filter(|first| first.id() == window) else { return false };
+    let now = first.inner_size();
+    std::mem::replace(size, now) == now
+}
 
 impl winit::application::ApplicationHandler<eframe::UserEvent> for Windows<'_> {
     fn user_event(&mut self, events: &ActiveEventLoop, event: eframe::UserEvent) {
@@ -193,25 +296,22 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for Windows<'_> {
                     sender.send();
                 }
             }
-            event => self.0.user_event(events, event),
+            event => self.app.user_event(events, event),
         }
     }
 
     fn resumed(&mut self, events: &ActiveEventLoop) {
-        self.0.resumed(events);
+        self.app.resumed(events);
     }
 
-    fn window_event(
-        &mut self,
-        events: &ActiveEventLoop,
-        window: winit::window::WindowId,
-        event: winit::event::WindowEvent,
-    ) {
-        self.0.window_event(events, window, event);
+    fn window_event(&mut self, events: &ActiveEventLoop, window: WindowId, event: WindowEvent) {
+        if !known_size(self.known, window, &event) {
+            self.app.window_event(events, window, event);
+        }
     }
 
     fn new_events(&mut self, events: &ActiveEventLoop, cause: winit::event::StartCause) {
-        self.0.new_events(events, cause);
+        self.app.new_events(events, cause);
     }
 
     fn device_event(
@@ -220,23 +320,23 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for Windows<'_> {
         device: winit::event::DeviceId,
         event: winit::event::DeviceEvent,
     ) {
-        self.0.device_event(events, device, event);
+        self.app.device_event(events, device, event);
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
-        self.0.about_to_wait(events);
+        self.app.about_to_wait(events);
     }
 
     fn suspended(&mut self, events: &ActiveEventLoop) {
-        self.0.suspended(events);
+        self.app.suspended(events);
     }
 
     fn exiting(&mut self, events: &ActiveEventLoop) {
-        self.0.exiting(events);
+        self.app.exiting(events);
     }
 
     fn memory_warning(&mut self, events: &ActiveEventLoop) {
-        self.0.memory_warning(events);
+        self.app.memory_warning(events);
     }
 }
 

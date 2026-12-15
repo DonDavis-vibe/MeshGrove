@@ -3663,9 +3663,9 @@ impl egui_tiles::Behavior<Pane> for PaneHost<'_> {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        crate::startup::frame_begins();
         let ctx = ui.ctx().clone();
         let rs = frame.wgpu_render_state().expect("wgpu renderer").clone();
+        crate::startup::frame_begins(&ctx, &rs.device);
         crate::ui::appearance::follow_system(&ctx);
         let _language = crate::ui::appearance::language();
         if self.nav.poll() {
