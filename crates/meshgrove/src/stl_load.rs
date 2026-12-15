@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use meshgrove_core::loaders::stl::{BinaryStl, Corners, Record, corners, points};
 use meshgrove_core::mesh::Extent;
-use meshgrove_render::{GpuMesh, MeshUpload, upload_threads};
+use meshgrove_render::{BlockSender, GpuMesh, MeshUpload, upload_threads};
 
 /// Blocks (of 4 MiB) that may wait in memory for the graphics: 512 MiB.
 const AHEAD: usize = 128;
@@ -125,9 +125,10 @@ impl StlLoad {
         self.0.file.triangles()
     }
 
-    /// The graphics are there: what was read goes to them, and from now on everything does.
-    pub fn give(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        self.0.upload.get_or_init(|| MeshUpload::new(device, queue, self.triangles()));
+    /// The graphics are there: what was read goes to them, and from now on everything does,
+    /// sent by `sender`.
+    pub fn give(&self, sender: &Arc<BlockSender>) {
+        self.0.upload.get_or_init(|| MeshUpload::sent_by(sender, self.triangles()));
         let _state = self.0.state();
         self.0.changed.notify_all();
     }
@@ -179,6 +180,9 @@ impl Drop for StlLoad {
     fn drop(&mut self) {
         self.0.state().abandoned = true;
         self.0.changed.notify_all();
+        if let Some(upload) = self.0.upload.get() {
+            upload.abandon();
+        }
     }
 }
 
@@ -343,6 +347,23 @@ mod tests {
         GPU.get_or_init(start).as_ref()
     }
 
+    fn sender(gpu: &HeadlessRenderer) -> Arc<BlockSender> {
+        let (device, queue, _) = gpu.parts();
+        Arc::new(BlockSender::new(device, queue, || {}))
+    }
+
+    /// Draws frames, so to speak, until the model is there.
+    fn whole(load: &StlLoad, sender: &BlockSender) -> Result<Loaded, String> {
+        let began = Instant::now();
+        loop {
+            sender.send();
+            if let Some(done) = load.wait(Duration::from_millis(2)) {
+                return done;
+            }
+            assert!(began.elapsed() < LONG, "the model does not come");
+        }
+    }
+
     /// A bumpy sheet away from the origin, as a triangle soup, with a corner that is no number.
     fn sheet(triangles: usize) -> Mesh {
         let side = (triangles / 2).isqrt() + 1;
@@ -377,8 +398,9 @@ mod tests {
             let load = StlLoad::start(open(&dir, &mesh), scale);
             assert_eq!(load.triangles(), triangles);
             std::thread::sleep(Duration::from_millis(late));
-            load.give(device, queue);
-            let loaded = load.wait(LONG).unwrap().unwrap();
+            let sender = sender(gpu);
+            load.give(&sender);
+            let loaded = whole(&load, &sender).unwrap();
             if scale != 1.0 {
                 mesh.scale(scale);
             }
@@ -396,7 +418,7 @@ mod tests {
     #[test]
     fn a_model_shows_before_it_is_whole() {
         let Some(gpu) = gpu() else { return };
-        let (device, queue, renderer) = gpu.parts();
+        let ((device, queue, renderer), sender) = (gpu.parts(), sender(gpu));
         if !MeshUpload::new(device, queue, 1).shows_early() {
             return;
         }
@@ -404,9 +426,10 @@ mod tests {
         let mesh = sheet(1_500_000);
         let load = StlLoad::start(open(&dir, &mesh), 1.0);
         assert!(load.so_far(Duration::ZERO).is_none(), "no graphics yet");
-        load.give(device, queue);
+        load.give(&sender);
         let mut parts = Vec::new();
         let loaded = loop {
+            sender.send();
             if let Some(done) = load.wait(Duration::from_micros(300)) {
                 break done.unwrap();
             }
@@ -430,18 +453,18 @@ mod tests {
     #[test]
     fn a_broken_file_is_an_error() {
         let Some(gpu) = gpu() else { return };
-        let (device, queue, _) = gpu.parts();
+        let sender = sender(gpu);
         let dir = tempfile::tempdir().unwrap();
         let file = open(&dir, &sheet(400_000));
         std::fs::OpenOptions::new().write(true).open(dir.path().join("sheet.stl")).unwrap().set_len(9_000_000).unwrap();
         let load = StlLoad::start(file, 1.0);
-        load.give(device, queue);
-        assert!(load.wait(LONG).unwrap().is_err());
+        load.give(&sender);
+        assert!(whole(&load, &sender).is_err());
 
         let nowhere = Mesh { positions: vec![[f32::NAN; 3]; 3], ..Mesh::default() };
         let load = StlLoad::start(open(&dir, &nowhere), 1.0);
-        load.give(device, queue);
-        assert!(load.wait(LONG).unwrap().is_err());
+        load.give(&sender);
+        assert!(whole(&load, &sender).is_err());
     }
 
     /// Nobody wants the file any more: the threads end, also those that wait for the graphics.

@@ -5,13 +5,18 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use meshgrove_core::config::{Config, Program, Slicer};
 use meshgrove_core::listing;
 use meshgrove_core::printer::{self, Printer};
 use meshgrove_core::{Kind, programs};
 
+use meshgrove_render::BlockSender;
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+
 use crate::actions;
+use crate::meshes::Gpu;
 
 static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
@@ -38,7 +43,9 @@ pub fn frame_begins() {
     static FRAME: std::sync::Once = std::sync::Once::new();
     static MODEL: std::sync::Once = std::sync::Once::new();
     if FRAME_DRAWN.load(Ordering::Relaxed) {
-        FRAME.call_once(|| mark("first frame handed to the screen"));
+        FRAME.call_once(|| {
+            mark("first frame handed to the screen");
+        });
     }
     if MODEL_DRAWN.load(Ordering::Relaxed) {
         MODEL.call_once(|| mark("first model handed to the screen"));
@@ -111,6 +118,11 @@ pub fn run(
     graphics: Option<Graphics>,
     creator: eframe::AppCreator<'_>,
 ) -> eframe::Result {
+    use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
+    // Reaches the window system while the graphics start.
+    let mut events = EventLoop::with_user_event().build()?;
+    *NUDGE.lock().unwrap_or_else(|p| p.into_inner()) = Some(events.create_proxy());
+    mark("window system");
     let options = |setup: egui_wgpu::WgpuSetup| {
         let mut options = eframe::NativeOptions {
             viewport: viewport.clone(),
@@ -120,20 +132,12 @@ pub fn run(
         options.wgpu_options.wgpu_setup = setup;
         options
     };
-    let Some(graphics) = graphics else {
-        return eframe::run_native("meshgrove", options(wgpu_setup().into()), creator);
-    };
-
-    use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
-    // Reaches the window system while the graphics start.
-    let mut events = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build()?;
-    mark("window system");
     // The program starts once it has a window to draw in. It is still there afterwards where
     // the card cannot draw in the window system's windows (an X server on another computer,
     // say): then a second window lets wgpu choose what can.
     let creator = Cell::new(Some(creator));
     let failed = Cell::new(None);
-    let device = graphics.join().map(egui_wgpu::WgpuSetup::from);
+    let device = graphics.and_then(Graphics::join).map(egui_wgpu::WgpuSetup::from);
     for setup in device.into_iter().chain([wgpu_setup().into()]) {
         let start: eframe::AppCreator<'_> = Box::new(|cc| {
             let create = creator.take().ok_or("the program has started already")?;
@@ -143,9 +147,9 @@ pub fn run(
                 message.into()
             })
         });
-        let mut app = eframe::create_native("meshgrove", options(setup), start, &events);
-        events.run_app_on_demand(&mut app)?;
-        drop(app);
+        let mut windows = Windows(eframe::create_native("meshgrove", options(setup), start, &events));
+        events.run_app_on_demand(&mut windows)?;
+        drop(windows);
         if let Some(error) = failed.take() {
             return Err(eframe::Error::AppCreation(error));
         }
@@ -156,6 +160,84 @@ pub fn run(
         creator.set(waiting);
     }
     Err(eframe::Error::AppCreation("no graphics for the window".into()))
+}
+
+/// Wakes the thread of the windows ([`Windows`]).
+static NUDGE: Mutex<Option<EventLoopProxy<eframe::UserEvent>>> = Mutex::new(None);
+static SENDER: OnceLock<Arc<BlockSender>> = OnceLock::new();
+
+/// Sends the models other threads load to the windows' graphics card.
+pub fn block_sender(gpu: &Gpu) -> Arc<BlockSender> {
+    let nudge = || {
+        if let Some(proxy) = &*NUDGE.lock().unwrap_or_else(|p| p.into_inner()) {
+            let (viewport_id, when) = (egui::ViewportId::ROOT, std::time::Instant::now());
+            let _ =
+                proxy.send_event(eframe::UserEvent::RequestRepaint { viewport_id, when, cumulative_pass_nr: NO_PASS });
+        }
+    };
+    SENDER.get_or_init(|| Arc::new(BlockSender::new(&gpu.device, &gpu.queue, nudge))).clone()
+}
+
+/// No frame has this number: marks the event that asks for [`BlockSender::send`].
+const NO_PASS: u64 = u64::MAX;
+
+/// The program's windows. Their thread sends the parts of a model as soon as it is asked to,
+/// also between two frames: waiting for the next one would make big models slower.
+struct Windows<'a>(eframe::EframeWinitApplication<'a>);
+
+impl winit::application::ApplicationHandler<eframe::UserEvent> for Windows<'_> {
+    fn user_event(&mut self, events: &ActiveEventLoop, event: eframe::UserEvent) {
+        match event {
+            eframe::UserEvent::RequestRepaint { cumulative_pass_nr: NO_PASS, .. } => {
+                if let Some(sender) = SENDER.get() {
+                    sender.send();
+                }
+            }
+            event => self.0.user_event(events, event),
+        }
+    }
+
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        self.0.resumed(events);
+    }
+
+    fn window_event(
+        &mut self,
+        events: &ActiveEventLoop,
+        window: winit::window::WindowId,
+        event: winit::event::WindowEvent,
+    ) {
+        self.0.window_event(events, window, event);
+    }
+
+    fn new_events(&mut self, events: &ActiveEventLoop, cause: winit::event::StartCause) {
+        self.0.new_events(events, cause);
+    }
+
+    fn device_event(
+        &mut self,
+        events: &ActiveEventLoop,
+        device: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        self.0.device_event(events, device, event);
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.0.about_to_wait(events);
+    }
+
+    fn suspended(&mut self, events: &ActiveEventLoop) {
+        self.0.suspended(events);
+    }
+
+    fn exiting(&mut self, events: &ActiveEventLoop) {
+        self.0.exiting(events);
+    }
+
+    fn memory_warning(&mut self, events: &ActiveEventLoop) {
+        self.0.memory_warning(events);
+    }
 }
 
 /// Ends the program once its windows are closed and everything is saved.

@@ -3,13 +3,19 @@
 //! A big model is mostly moved around in memory while it loads, and memory is slow beside the
 //! processor and the graphics card. So its triangles are moved once: whoever reads them writes
 //! them straight into memory the graphics card copies from, a block at a time, and as the
-//! blocks are small and only a few are on their way at once, a model needs hardly any memory
+//! blocks are small and only so many are on their way at once, a model needs little memory
 //! besides what it takes on the card.
+//!
+//! Only the thread that draws the windows sends anything to the card, though: whenever a
+//! window opens or changes its size, wgpu wants the card to come to rest, and ends the program
+//! if another thread sends something just then. So the others write their blocks and ask that
+//! thread to send them ([`BlockSender`]).
 
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use glam::Vec3;
 use meshgrove_core::Aabb;
@@ -23,17 +29,106 @@ const BLOCK: usize = (4 << 20) / TRIANGLE / 2 * 2;
 /// Triangles in a vertex buffer, 64 MiB: well below wgpu's default `max_buffer_size` of 256.
 const CHUNK: usize = 16 * BLOCK;
 const TRIANGLE: usize = size_of::<Corners>();
-/// Blocks on their way to the card at once, besides those being written.
-const IN_FLIGHT: usize = 8;
+/// Blocks being written or on their way to the card at once, 48 MB: enough to keep it busy. With
+/// more, each block takes memory that was not used before, which is slower than using some again.
+const ON_THEIR_WAY: usize = 12;
+
+/// Sends the blocks other threads wrote, from the thread that draws.
+pub struct BlockSender {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    ask: Box<dyn Fn() + Send + Sync>,
+    blocks: Mutex<Blocks>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Blocks {
+    /// Written and not sent yet.
+    written: usize,
+    /// The drawing thread was asked to send them.
+    asked: bool,
+    /// How many blocks were sent with which submission, the oldest first.
+    sent: VecDeque<(wgpu::SubmissionIndex, usize)>,
+    /// All those that are being written, or were and have not arrived as far as anyone knows.
+    on_their_way: usize,
+}
+
+impl BlockSender {
+    /// `ask`, called on any thread, is to have the one that draws call [`BlockSender::send`].
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, ask: impl Fn() + Send + Sync + 'static) -> BlockSender {
+        BlockSender {
+            device: device.clone(),
+            queue: queue.clone(),
+            ask: Box::new(ask),
+            blocks: Mutex::default(),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// Sends what was written since the last time. For the thread that draws.
+    pub fn send(&self) {
+        let mut blocks = self.blocks();
+        blocks.asked = false;
+        let written = std::mem::take(&mut blocks.written);
+        if written > 0 {
+            blocks.sent.push_back((self.queue.submit([]), written));
+            self.changed.notify_all();
+        }
+    }
+
+    fn blocks(&self) -> MutexGuard<'_, Blocks> {
+        self.blocks.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Waits until there is room for another block; `false` once `unwanted`.
+    fn room(&self, unwanted: &AtomicBool) -> bool {
+        let mut blocks = self.blocks();
+        while !unwanted.load(Ordering::Relaxed) {
+            if blocks.on_their_way < ON_THEIR_WAY {
+                blocks.on_their_way += 1;
+                return true;
+            }
+            let oldest = blocks.sent.pop_front();
+            drop(blocks);
+            if let Some((sent, count)) = oldest {
+                // Once these have arrived their memory is free again.
+                let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(sent), timeout: None });
+                blocks = self.blocks();
+                blocks.on_their_way -= count;
+                self.changed.notify_all();
+            } else {
+                (self.ask)();
+                blocks = self.blocks();
+                if blocks.sent.is_empty() && blocks.on_their_way >= ON_THEIR_WAY {
+                    let waited = self.changed.wait_timeout(blocks, Duration::from_millis(100));
+                    blocks = waited.unwrap_or_else(|p| p.into_inner()).0;
+                }
+            }
+        }
+        false
+    }
+
+    /// A block is written.
+    fn written(&self) {
+        let mut blocks = self.blocks();
+        blocks.written += 1;
+        if !std::mem::replace(&mut blocks.asked, true) {
+            drop(blocks);
+            (self.ask)();
+        }
+    }
+}
 
 /// The vertex buffers of a mesh while they are filled, block by block, by any number of threads.
 pub struct MeshUpload {
-    device: wgpu::Device,
     queue: wgpu::Queue,
     triangles: usize,
     buffers: Vec<wgpu::Buffer>,
-    in_flight: Mutex<VecDeque<wgpu::SubmissionIndex>>,
-    /// Held while a block is sent, and while a drawing of the unfinished mesh is
+    /// Who sends the blocks. Without one they go along with whatever is sent next.
+    sender: Option<Arc<BlockSender>>,
+    unwanted: AtomicBool,
+    /// Held while a block is handed in, and while a drawing of the unfinished mesh is sent
     /// ([`GpuMesh::submit`]).
     turn: Arc<Mutex<()>>,
     /// On a software renderer the program fills the buffers themselves
@@ -52,8 +147,24 @@ impl MeshUpload {
         (block * BLOCK).min(triangles)..((block + 1) * BLOCK).min(triangles)
     }
 
-    /// Room for a mesh of so many triangles.
+    /// Room for a mesh of so many triangles that are in memory already: as much again is
+    /// needed on their way to the card.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, triangles: usize) -> MeshUpload {
+        MeshUpload::start(device, queue, triangles, None)
+    }
+
+    /// The same for triangles that come from a file: the threads that write them wait for
+    /// `sender` when there are many on their way, and so must not be the one that sends.
+    pub fn sent_by(sender: &Arc<BlockSender>, triangles: usize) -> MeshUpload {
+        MeshUpload::start(&sender.device, &sender.queue, triangles, Some(sender.clone()))
+    }
+
+    fn start(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        triangles: usize,
+        sender: Option<Arc<BlockSender>>,
+    ) -> MeshUpload {
         let direct = device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
         let chunks = || (0..triangles.div_ceil(CHUNK)).map(|i| (triangles - i * CHUNK).min(CHUNK));
         let usage = match direct {
@@ -71,11 +182,11 @@ impl MeshUpload {
             })
             .collect();
         MeshUpload {
-            device: device.clone(),
             queue: queue.clone(),
             triangles,
             buffers,
-            in_flight: Mutex::default(),
+            sender,
+            unwanted: AtomicBool::new(false),
             turn: Arc::default(),
             direct: direct.then(|| chunks().map(|n| AtomicUsize::new(n.div_ceil(BLOCK))).collect()),
         }
@@ -88,9 +199,14 @@ impl MeshUpload {
         self.direct.is_none()
     }
 
+    /// Nobody wants the mesh any more: threads that wait to write are let go.
+    pub fn abandon(&self) {
+        self.unwanted.store(true, Ordering::Relaxed);
+    }
+
     /// Writes block `block`: `fill` gets room for exactly its triangles ([`MeshUpload::block`])
     /// and must fill all of it. Each block is to be written once. `None` when the graphics
-    /// device is gone.
+    /// device is gone or the mesh abandoned.
     pub fn write<R>(&self, block: usize, fill: impl FnOnce(wgpu::WriteOnly<'_, [Corners]>) -> R) -> Option<R> {
         let range = MeshUpload::block(block, self.triangles);
         let (buffer, at) = (&self.buffers[range.start / CHUNK], (range.start % CHUNK * TRIANGLE) as u64);
@@ -104,21 +220,17 @@ impl MeshUpload {
             }
             return Some(filled);
         }
+        if self.sender.as_ref().is_some_and(|sender| !sender.room(&self.unwanted)) {
+            return None;
+        }
         let mut view = self.queue.write_buffer_with(buffer, at, size)?;
         let filled = fill(view.slice(..).into_chunks().0);
-        let sent = {
+        {
             let _turn = self.turn.lock().unwrap_or_else(|p| p.into_inner());
             drop(view);
-            self.queue.submit([])
-        };
-        // Waits for the oldest block once enough are on their way: its memory is free again then.
-        let oldest = {
-            let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
-            in_flight.push_back(sent);
-            if in_flight.len() > IN_FLIGHT { in_flight.pop_front() } else { None }
-        };
-        if let Some(oldest) = oldest {
-            let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(oldest), timeout: None });
+        }
+        if let Some(sender) = &self.sender {
+            sender.written();
         }
         Some(filled)
     }
@@ -303,6 +415,40 @@ mod tests {
             });
             assert!(read_back(device, queue, &upload.mesh(bounds)) == soup, "a block is gone");
         }
+    }
+
+    /// Threads that write wait once many blocks are on their way: until they are sent, or until
+    /// nobody wants the mesh any more.
+    #[test]
+    fn writers_wait_until_their_blocks_are_sent() {
+        let Some(gpu) = gpu() else { return };
+        let (device, queue, _) = gpu.parts();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let sender = Arc::new(BlockSender::new(device, queue, move || _ = count.fetch_add(1, Ordering::Relaxed)));
+        let upload = MeshUpload::sent_by(&sender, (ON_THEIR_WAY * 2 + 1) * BLOCK);
+        let written = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            let writer = s.spawn(|| {
+                (0..ON_THEIR_WAY * 2 + 1).all(|block| {
+                    let there = upload.write(block, |_| ()).is_some();
+                    written.fetch_add(usize::from(there), Ordering::Relaxed);
+                    there
+                })
+            });
+            let waits_at = |blocks| {
+                let before = asked.load(Ordering::Relaxed);
+                while asked.load(Ordering::Relaxed) < before + 2 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(written.load(Ordering::Relaxed), blocks);
+            };
+            waits_at(ON_THEIR_WAY);
+            sender.send();
+            waits_at(ON_THEIR_WAY * 2);
+            upload.abandon();
+            assert!(!writer.join().unwrap(), "the last block was not written");
+        });
     }
 
     /// Every triangle of a soup arrives where it belongs, whatever number of blocks and

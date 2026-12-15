@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, unbounded};
 use meshgrove_core::Kind;
 use meshgrove_core::loaders::{self, stl::BinaryStl, threemf};
-use meshgrove_render::{GpuMesh, PreparedMesh};
+use meshgrove_render::{BlockSender, GpuMesh, PreparedMesh};
 
 use crate::stl_load::StlLoad;
 
@@ -121,16 +121,16 @@ impl HeadStart {
     }
 
     /// Waits for the model and uploads it; `show` gets it before all of it is there.
-    fn finish(self, gpu: &Gpu, show: &dyn Fn(GpuMesh)) -> Result<Loaded, String> {
+    fn finish(self, gpu: &Gpu, sender: &Arc<BlockSender>, show: &dyn Fn(GpuMesh)) -> Result<Loaded, String> {
         let path = &self.key.0;
         match self.reading {
-            Reading::Stl(stl) => finish_stl(stl, path, gpu, self.began, show),
+            Reading::Stl(stl) => finish_stl(stl, path, sender, self.began, show),
             Reading::Whole(read) => match read.recv() {
                 Ok((read, read_ms)) => read.map(|(prepared, info)| upload(&prepared, info, gpu)).inspect(|loaded| {
                     log_loaded(path, loaded, read_ms, self.began);
                 }),
                 // Its thread never ran: read now, as any other model.
-                Err(_) => load(path, self.kind, None, gpu, show),
+                Err(_) => load(path, self.kind, None, gpu, sender, show),
             },
         }
     }
@@ -174,6 +174,7 @@ impl MeshStore {
         let pending: Pending = Arc::default();
         let (tx, news) = unbounded();
         let queue = pending.clone();
+        let sender = crate::startup::block_sender(&gpu);
         // Asked for from the first frame on: it is on its way already.
         let slots = head.iter().map(|h| (h.key.clone(), Slot { state: MeshState::Loading, last_used: 0 })).collect();
         std::thread::Builder::new()
@@ -191,7 +192,7 @@ impl MeshStore {
                 if let Some(head) = head {
                     let key = head.key.clone();
                     let show = |part| _ = send(&key, MeshState::Growing(Arc::new(part)));
-                    if !send(&key, state(head.finish(&gpu, &show))) {
+                    if !send(&key, state(head.finish(&gpu, &sender, &show))) {
                         return;
                     }
                 }
@@ -207,7 +208,7 @@ impl MeshStore {
                         }
                     };
                     let show = |part| _ = send(&key, MeshState::Growing(Arc::new(part)));
-                    if !send(&key, state(load(&key.0, kind, key.1, &gpu, &show))) {
+                    if !send(&key, state(load(&key.0, kind, key.1, &gpu, &sender, &show))) {
                         return;
                     }
                 }
@@ -278,10 +279,17 @@ impl MeshStore {
 }
 
 /// Loads a model; `show` gets it before all of it is there, where that takes a while.
-fn load(path: &Path, kind: Kind, plate: Option<usize>, gpu: &Gpu, show: &dyn Fn(GpuMesh)) -> Result<Loaded, String> {
+fn load(
+    path: &Path,
+    kind: Kind,
+    plate: Option<usize>,
+    gpu: &Gpu,
+    sender: &Arc<BlockSender>,
+    show: &dyn Fn(GpuMesh),
+) -> Result<Loaded, String> {
     let began = Instant::now();
     if let Some(stl) = stl_in_parts(path, kind) {
-        return finish_stl(stl, path, gpu, began, show);
+        return finish_stl(stl, path, sender, began, show);
     }
     let (mesh, info) = read(path, kind, plate)?;
     let read_ms = began.elapsed().as_millis();
@@ -298,8 +306,14 @@ fn stl_in_parts(path: &Path, kind: Kind) -> Option<StlLoad> {
     Some(StlLoad::start(file, meshgrove_core::config::model_units().scale()))
 }
 
-fn finish_stl(stl: StlLoad, path: &Path, gpu: &Gpu, began: Instant, show: &dyn Fn(GpuMesh)) -> Result<Loaded, String> {
-    stl.give(&gpu.device, &gpu.queue);
+fn finish_stl(
+    stl: StlLoad,
+    path: &Path,
+    sender: &Arc<BlockSender>,
+    began: Instant,
+    show: &dyn Fn(GpuMesh),
+) -> Result<Loaded, String> {
+    stl.give(sender);
     let mut patience = SHOW_EARLY;
     let done = loop {
         if let Some(done) = stl.wait(patience) {
