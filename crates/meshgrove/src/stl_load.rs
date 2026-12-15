@@ -213,10 +213,9 @@ impl Load {
                     self.state().outline = Outline::Known(outline);
                 }
                 Some(Job::Read(block)) => {
-                    let began = Instant::now();
-                    self.read(block, &mut buffer);
+                    let took = self.read(block, &mut buffer);
                     let limit = if turn.is_some() { SLOW_ALONE } else { SLOW_BESIDE_OTHERS };
-                    self.in_turn.store(began.elapsed() > limit, Ordering::Relaxed);
+                    self.in_turn.store(took > limit, Ordering::Relaxed);
                 }
                 Some(Job::Write(block, triangles)) => {
                     drop(turn);
@@ -282,25 +281,33 @@ impl Load {
         extent
     }
 
-    /// Reads a block: to the graphics card, or into memory as long as there is none.
-    fn read(&self, block: usize, buffer: &mut Vec<u8>) {
+    /// Reads a block: to the graphics card, or into memory as long as there is none. How long
+    /// the disk took for it, without any wait for the card.
+    fn read(&self, block: usize, buffer: &mut Vec<u8>) -> Duration {
         let range = MeshUpload::block(block, self.file.triangles());
-        let mut extent = Extent::default();
+        let (mut extent, mut took) = (Extent::default(), Duration::ZERO);
         let mut triangle = |record: &Record| self.triangle(record, &mut extent);
+        let mut read = |keep: &mut dyn FnMut(&[Record])| {
+            let began = Instant::now();
+            let read = self.file.read(range.clone(), buffer, keep).map_err(|e| e.to_string());
+            took = began.elapsed();
+            read
+        };
         let Some(upload) = self.upload.get() else {
             let mut triangles = Vec::with_capacity(range.len());
-            let read = self.file.read(range, buffer, |records| triangles.extend(records.iter().map(&mut triangle)));
-            return self.done(extent, read.map_err(|e| e.to_string()), |state| state.ahead.push((block, triangles)));
+            let read = read(&mut |records| triangles.extend(records.iter().map(&mut triangle)));
+            self.done(extent, read, |state| state.ahead.push((block, triangles)));
+            return took;
         };
         let written = upload.write(block, |mut room| {
             let mut at = 0;
-            self.file.read(range, buffer, |records| {
+            read(&mut |records| {
                 room.slice(at..at + records.len()).write_iter(records.iter().map(&mut triangle));
                 at += records.len();
             })
         });
-        let result = written.ok_or(NO_DEVICE.to_string()).and_then(|read| read.map_err(|e| e.to_string()));
-        self.done(extent, result, |state| state.written += 1);
+        self.done(extent, written.unwrap_or_else(|| Err(NO_DEVICE.into())), |state| state.written += 1);
+        took
     }
 
     /// Writes a block that was read ahead to the graphics card.
