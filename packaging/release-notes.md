@@ -18,6 +18,7 @@ Video, screenshots and every download at a glance: [meshgrove.redneck-design.de]
 | | small | 116 MiB | 500 MB | 1 GB |
 |---|---|---|---|---|
 | Linux, GeForce RTX 3070 Ti | 0.30 → 0.24 s | 0.38 → 0.27 s | 0.79 → 0.32 s | 1.40 → 0.37 s |
+| Windows 11, GeForce RTX 3070 Ti | 0.65 → 0.41 s | 0.62 → 0.43 s | 0.70 → 0.53 s | 1.40 → 0.65 s |
 | Windows 11 in a virtual machine, no graphics card | 0.51 → 0.25 s | 1.04 → 0.41 s | 3.24 → 0.73 s | 6.04 → 1.22 s |
 
 - Fixed: closing a window while its model was still loading could crash Meshgrove on Linux with NVIDIA's driver.
