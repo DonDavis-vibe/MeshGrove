@@ -158,6 +158,14 @@ fn unpremultiply(pixels: &mut [u8]) {
     }
 }
 
+/// Held by a test that draws: tests run side by side, and Windows' software renderer crashes now
+/// and then where several devices draw at once.
+#[cfg(test)]
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static DRAWING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    DRAWING.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +174,7 @@ mod tests {
     /// every pixel is the model or not; a picture that is kept has its edges smoothed.
     #[test]
     fn a_software_renderers_views_go_without_smoothed_edges() {
+        let _alone = alone();
         let gpu = match HeadlessRenderer::new() {
             Ok(gpu) => gpu,
             Err(e) if std::env::var_os("MESHGROVE_REQUIRE_GPU").is_none() => {
@@ -204,6 +213,7 @@ mod tests {
     /// any other, colours and their later changes included.
     #[test]
     fn a_mesh_in_buffers_the_program_fills_looks_the_same() {
+        let _alone = alone();
         let direct = wgpu::Features::MAPPABLE_PRIMARY_BUFFERS;
         let (Ok(usual), Ok(filled)) = (
             pollster::block_on(HeadlessRenderer::with(|_| wgpu::Features::empty())),

@@ -408,6 +408,7 @@ mod tests {
     /// A mesh that is drawn all the while its blocks arrive has every one of them in the end.
     #[test]
     fn drawing_a_mesh_loses_none_of_the_blocks_on_their_way() {
+        let _alone = crate::headless::alone();
         let Some(gpu) = gpu() else { return };
         let (device, queue, renderer) = gpu.parts();
         let triangles = CHUNK * 2 + 7;
@@ -445,6 +446,7 @@ mod tests {
     /// nobody wants the mesh any more.
     #[test]
     fn writers_wait_until_their_blocks_are_sent() {
+        let _alone = crate::headless::alone();
         let Some(gpu) = gpu() else { return };
         let (device, queue, _) = gpu.parts();
         let asked = Arc::new(AtomicUsize::new(0));
@@ -479,6 +481,7 @@ mod tests {
     /// buffers it takes.
     #[test]
     fn every_block_arrives_in_its_place() {
+        let _alone = crate::headless::alone();
         let Some(gpu) = gpu() else { return };
         let (device, queue, _) = gpu.parts();
         for triangles in [1, BLOCK - 1, BLOCK, BLOCK + 1, CHUNK, CHUNK + BLOCK + 7] {
