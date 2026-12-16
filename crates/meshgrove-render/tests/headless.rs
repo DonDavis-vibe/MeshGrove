@@ -1,16 +1,22 @@
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
 use meshgrove_core::Mesh;
 use meshgrove_render::{HeadlessRenderer, ViewParams};
 
-/// GPU tests skip on machines without any adapter unless MESHGROVE_REQUIRE_GPU is set (CI sets it).
-fn gpu() -> Option<HeadlessRenderer> {
-    match HeadlessRenderer::new() {
-        Ok(gpu) => Some(gpu),
+/// The graphics device these tests draw with, one after the other: Windows' software renderer
+/// crashes now and then where several devices draw at once. They skip on machines without any
+/// adapter unless MESHGROVE_REQUIRE_GPU is set (CI sets it).
+fn gpu() -> Option<MutexGuard<'static, HeadlessRenderer>> {
+    static GPU: OnceLock<Option<Mutex<HeadlessRenderer>>> = OnceLock::new();
+    let gpu = GPU.get_or_init(|| match HeadlessRenderer::new() {
+        Ok(gpu) => Some(Mutex::new(gpu)),
         Err(e) if std::env::var_os("MESHGROVE_REQUIRE_GPU").is_none() => {
             eprintln!("skipping GPU test: {e}");
             None
         }
         Err(e) => panic!("{e}"),
-    }
+    });
+    gpu.as_ref().map(|gpu| gpu.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
 /// Fraction of opaque pixels and the centre of their bounding box (0..1 image coordinates).
@@ -108,7 +114,7 @@ fn triangle_colours_change_after_the_upload() {
     let soup: Vec<[f32; 3]> = cube.to_soup().into_iter().map(|p| (glam::Vec3::from(p) - centre).to_array()).collect();
     let bounds = meshgrove_core::Aabb { min: bounds.min - centre, max: bounds.max - centre };
     let plain = vec![default_model_color(); soup.len()];
-    let mesh = upload_soup(device, &soup, bounds, Some(&plain));
+    let mesh = upload_soup(device, queue, &soup, bounds, Some(&plain));
     assert_eq!(mesh.triangle_count, 12);
     let view = ViewParams::default();
     let picture = |mesh| renderer.render_image(device, queue, mesh, &view, 128, 128).unwrap();
@@ -126,7 +132,7 @@ fn triangle_colours_change_after_the_upload() {
     let (red, blue, _) = tally(&picture(&mesh));
     assert!(red > 100 && blue > 500, "{red} {blue}");
     // A mesh uploaded without colours has none to change.
-    let bare = upload_soup(device, &soup, bounds, None);
+    let bare = upload_soup(device, queue, &soup, bounds, None);
     assert!(!bare.set_triangle_colors(queue, &[[230, 30, 30, 255]; 12]) && !bare.tint_triangles(queue, &[0], [0; 4]));
 }
 

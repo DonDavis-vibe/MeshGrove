@@ -171,6 +171,9 @@ facts and buttons to open it in the slicer or the mesh editor. Esc or the close 
 The camera always turns around the centre of the model at a fixed distance, so the model never
 jumps or zooms while you turn it.
 
+A large binary STL on a slow drive shows while it is still being read and fills in. You can turn
+and zoom it meanwhile; measuring, the picture and the facts come with the whole model.
+
 The buttons above the view:
 
 - **🎥 View** — jump to a standard view: angled (default), front, back, left, right, top,

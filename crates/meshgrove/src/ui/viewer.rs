@@ -40,6 +40,17 @@ pub enum MeshSource {
     },
 }
 
+impl MeshSource {
+    /// Both are the same model file (and plate).
+    fn same_file(&self, other: &MeshSource) -> bool {
+        let file = |source: &MeshSource| match source {
+            MeshSource::File { path, plate, .. } => Some((path.clone(), *plate)),
+            MeshSource::Memory { .. } => None,
+        };
+        file(self).is_some_and(|f| file(other) == Some(f))
+    }
+}
+
 /// Point-to-point measuring on the model's surface.
 #[derive(Default)]
 struct Measure {
@@ -124,6 +135,8 @@ type Soup = Arc<Vec<[f32; 3]>>;
 pub struct ModelViewer {
     mesh: Option<Arc<GpuMesh>>,
     source: Option<MeshSource>,
+    /// The mesh is a part of the model: the rest is being read.
+    growing: bool,
     offscreen: OffscreenView,
     view: ViewParams,
     dirty: bool,
@@ -205,6 +218,7 @@ impl ModelViewer {
         ModelViewer {
             mesh: None,
             source: None,
+            growing: false,
             offscreen: OffscreenView::default(),
             view: orbit_view(),
             dirty: true,
@@ -417,7 +431,6 @@ impl ModelViewer {
     }
 
     /// Whether a mesh is shown (its camera was set for it).
-    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
     pub fn has_mesh(&self) -> bool {
         self.mesh.is_some()
     }
@@ -446,8 +459,7 @@ impl ModelViewer {
     }
 
     /// Shows `mesh` in place of the one shown, keeping the camera (a model that changes while it
-    /// is being edited, as in a plugin's panel).
-    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    /// is being edited, as in a plugin's panel, or comes from the disk part by part).
     pub fn update_mesh(&mut self, mesh: Arc<GpuMesh>, source: MeshSource) {
         if self.mesh.is_none() {
             return self.set_mesh(Some((mesh, source)));
@@ -462,8 +474,29 @@ impl ModelViewer {
         }
     }
 
+    /// Shows as much of a model as is read. The camera follows as the model turns out larger;
+    /// what the user turned and zoomed stays, also once [`ModelViewer::set_mesh`] brings the
+    /// whole of it.
+    pub fn grow_mesh(&mut self, mesh: Arc<GpuMesh>, source: MeshSource) {
+        if self.mesh.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &mesh)) {
+            return; // As the frame before.
+        }
+        if self.growing && self.source.as_ref().is_some_and(|s| s.same_file(&source)) {
+            self.update_mesh(mesh, source);
+        } else {
+            self.set_mesh(Some((mesh, source)));
+            self.growing = true;
+        }
+    }
+
     /// Shows `mesh`; the camera is reset only when it is a different model.
     pub fn set_mesh(&mut self, mesh: Option<(Arc<GpuMesh>, MeshSource)>) {
+        if std::mem::take(&mut self.growing)
+            && let Some((whole, source)) = &mesh
+            && self.source.as_ref().is_some_and(|s| s.same_file(source))
+        {
+            return self.update_mesh(whole.clone(), source.clone());
+        }
         let (mesh, source) = match mesh {
             Some((m, s)) => (Some(m), Some(s)),
             None => (None, None),
@@ -571,12 +604,16 @@ impl ModelViewer {
         let (w, h) = (((w as f32 * supersample) as u32).min(max), ((h as f32 * supersample) as u32).min(max));
         self.view.studio = studio;
         self.view.edges = self.edges(w as f32 / rect.width());
-        if self.offscreen.ensure_size(rs, renderer, w, h) {
-            self.dirty = true;
-        }
-        // Only re-render when something changed; the texture keeps the last frame.
-        if std::mem::take(&mut self.dirty) {
-            self.offscreen.render_fitted(rs, renderer, &mesh, &self.fitted(&mesh), &self.view);
+        // Not where egui goes over the frame again (something else in it is laid out for the first
+        // time, as in a window's first frame): nobody would see this picture.
+        if !ui.ctx().will_discard() {
+            if self.offscreen.ensure_size(rs, renderer, w, h) {
+                self.dirty = true;
+            }
+            // Only re-render when something changed; the texture keeps the last frame.
+            if std::mem::take(&mut self.dirty) {
+                self.offscreen.render_fitted(rs, renderer, &mesh, &self.fitted(&mesh), &self.view);
+            }
         }
         self.paint_bed(ui, &mesh, rect);
         self.paint_frame(ui, &mesh, rect, false);
@@ -594,6 +631,10 @@ impl ModelViewer {
         self.paint_measure(ui, &mesh, rect);
         self.paint_dimensions(ui, &mesh, rect);
         self.paint_brush(ui, &mesh, rect);
+        if self.growing {
+            let mark = Rect::from_min_size(rect.right_bottom() - vec2(38.0, 38.0), vec2(32.0, 32.0));
+            super::loading::paint_at(ui, mark, response.id.with("growing"));
+        }
         if self.tools
             && let Some(m) = self.toolbar(ui, rect, rs, renderer, &mesh)
         {
@@ -924,7 +965,9 @@ impl ModelViewer {
         // While painting the left button is the tool's: no measuring.
         let measuring = self.measure.is_some();
         if can_measure
-            && bar_button_if(ui, &label(1, "📏"), true, measuring).on_hover_text(t!("viewer.measure_hint")).clicked()
+            && bar_button_if(ui, &label(1, "📏"), !self.growing, measuring)
+                .on_hover_text(t!("viewer.measure_hint"))
+                .clicked()
         {
             self.measure = if measuring { None } else { Some(Measure::default()) };
         }
@@ -941,7 +984,8 @@ impl ModelViewer {
             self.toggle_wireframe();
         }
         let saving = self.saving.is_some();
-        let picture = bar_button_if(ui, &label(4, "📷"), !saving, false).on_hover_text(t!("viewer.picture_hint"));
+        let picture = bar_button_if(ui, &label(4, "📷"), !saving && !self.growing, false)
+            .on_hover_text(t!("viewer.picture_hint"));
         if picture.clicked() {
             message = self.save_picture(rs, renderer, mesh, rect.size()).err();
         }
@@ -1003,7 +1047,7 @@ impl ModelViewer {
 
     /// Starts loading the triangles when measuring needs them; collects them when ready.
     fn poll_triangles(&mut self) {
-        let Some(measure) = &mut self.measure else { return };
+        let Some(measure) = self.measure.as_mut().filter(|_| !self.growing) else { return };
         if let Some(rx) = &measure.loading {
             if let Ok(result) = rx.try_recv() {
                 measure.loading = None;
@@ -1396,6 +1440,44 @@ mod tests {
         assert_eq!(viewer.fitted_bounds(model), volume);
     }
 
+    /// What the user turned stays while a model grows and once it is whole; another model
+    /// starts with the usual view, and measuring waits for all the triangles.
+    #[test]
+    fn a_growing_model_keeps_the_camera() {
+        let Ok(gpu) = meshgrove_render::HeadlessRenderer::new() else {
+            eprintln!("skipping GPU test");
+            return;
+        };
+        let (device, queue, _) = gpu.parts();
+        let mesh = |size| {
+            let cube = meshgrove_core::Mesh::cube(size);
+            Arc::new(meshgrove_render::upload_mesh(device, queue, &cube).unwrap())
+        };
+        let file = |name: &str| MeshSource::File { path: name.into(), kind: Kind::Stl, plate: None };
+        let mut viewer = ModelViewer::new();
+        let usual = viewer.view.azimuth_deg;
+        let part = mesh(1.0);
+        viewer.grow_mesh(part.clone(), file("a.stl"));
+        viewer.measure = Some(Measure::default());
+        viewer.poll_triangles();
+        assert!(viewer.measure.as_ref().unwrap().loading.is_none(), "its file is still being read");
+        viewer.view.azimuth_deg = usual + 70.0;
+        viewer.dirty = false;
+        viewer.grow_mesh(part, file("a.stl"));
+        assert!(!viewer.dirty, "nothing new to draw");
+        viewer.grow_mesh(mesh(2.0), file("a.stl"));
+        assert!(viewer.dirty && viewer.growing);
+        viewer.set_mesh(Some((mesh(3.0), file("a.stl"))));
+        assert!(!viewer.growing);
+        assert_eq!(viewer.view.azimuth_deg, usual + 70.0);
+
+        viewer.grow_mesh(mesh(1.0), file("b.stl"));
+        assert_eq!(viewer.view.azimuth_deg, usual, "another model");
+        viewer.view.azimuth_deg = usual + 70.0;
+        viewer.set_mesh(Some((mesh(3.0), file("c.stl"))));
+        assert_eq!(viewer.view.azimuth_deg, usual, "another model, in place of an unfinished one");
+    }
+
     #[test]
     fn painting_runs_frames_without_locking_up() {
         let (done, finished) = bounded(1);
@@ -1413,12 +1495,12 @@ mod tests {
             // A cube on the GPU when there is one, so the strokes hit something and get tinted.
             let gpu = meshgrove_render::HeadlessRenderer::new().ok();
             if let Some(gpu) = &gpu {
-                let (device, _, _) = gpu.parts();
+                let (device, queue, _) = gpu.parts();
                 let soup: Vec<[f32; 3]> =
                     meshgrove_core::Mesh::cube(20.0).to_soup().into_iter().map(|p| p.map(|c| c - 10.0)).collect();
                 let bounds = Aabb { min: Vec3::splat(-10.0), max: Vec3::splat(10.0) };
                 let colors = vec![meshgrove_render::default_model_color(); soup.len()];
-                let mesh = meshgrove_render::upload_soup(device, &soup, bounds, Some(&colors));
+                let mesh = meshgrove_render::upload_soup(device, queue, &soup, bounds, Some(&colors));
                 let tree = Arc::new(Bvh::build(&soup));
                 viewer.update_mesh(Arc::new(mesh), MeshSource::Memory { name: "cube".into(), soup: Arc::new(soup) });
                 viewer.set_picking(Some(tree));
@@ -1527,7 +1609,7 @@ mod tests {
                 meshgrove_core::Mesh::cube(20.0).to_soup().into_iter().map(|p| p.map(|c| c - 10.0)).collect();
             let bounds = Aabb { min: Vec3::splat(-10.0), max: Vec3::splat(10.0) };
             let colors = vec![meshgrove_render::default_model_color(); soup.len()];
-            let mesh = meshgrove_render::upload_soup(device, &soup, bounds, Some(&colors));
+            let mesh = meshgrove_render::upload_soup(device, queue, &soup, bounds, Some(&colors));
             let tree = Arc::new(Bvh::build(&soup));
             viewer.update_mesh(Arc::new(mesh), MeshSource::Memory { name: "cube".into(), soup: Arc::new(soup) });
             viewer.set_picking(Some(tree));

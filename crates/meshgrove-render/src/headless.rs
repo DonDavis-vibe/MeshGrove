@@ -66,7 +66,7 @@ impl HeadlessRenderer {
 
     /// Renders `mesh` into a `size`×`size` image with straight (non-premultiplied) alpha.
     pub fn render(&self, mesh: &Mesh, size: u32, view: &ViewParams) -> Result<RgbaImage, RenderError> {
-        let gpu_mesh = self.renderer.upload(&self.device, mesh).ok_or(RenderError::EmptyMesh)?;
+        let gpu_mesh = self.renderer.upload(&self.device, &self.queue, mesh).ok_or(RenderError::EmptyMesh)?;
         self.renderer.render_image(&self.device, &self.queue, &gpu_mesh, view, size, size)
     }
 }
@@ -122,7 +122,7 @@ impl Renderer {
             },
             wgpu::Extent3d { width: target.width, height: target.height, depth_or_array_layers: 1 },
         );
-        queue.submit([encoder.finish()]);
+        mesh.submit(queue, encoder);
 
         let (tx, rx) = std::sync::mpsc::channel();
         readback.map_async(wgpu::MapMode::Read, .., move |result| {
@@ -158,6 +158,14 @@ fn unpremultiply(pixels: &mut [u8]) {
     }
 }
 
+/// Held by a test that draws: tests run side by side, and Windows' software renderer crashes now
+/// and then where several devices draw at once.
+#[cfg(test)]
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static DRAWING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    DRAWING.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +174,7 @@ mod tests {
     /// every pixel is the model or not; a picture that is kept has its edges smoothed.
     #[test]
     fn a_software_renderers_views_go_without_smoothed_edges() {
+        let _alone = alone();
         let gpu = match HeadlessRenderer::new() {
             Ok(gpu) => gpu,
             Err(e) if std::env::var_os("MESHGROVE_REQUIRE_GPU").is_none() => {
@@ -178,7 +187,7 @@ mod tests {
         let smooth = gpu.renderer.smooth();
         let renderer = Renderer::with(device, smooth, true);
         assert!(renderer.software());
-        let mesh = renderer.upload(device, &Mesh::cube(20.0)).unwrap();
+        let mesh = renderer.upload(device, queue, &Mesh::cube(20.0)).unwrap();
         let view = ViewParams::default();
         let half = |image: &RgbaImage| image.pixels().filter(|p| p[3] != 0 && p[3] != 255).count();
         let covered = |image: &RgbaImage| image.pixels().filter(|p| p[3] == 255).count();
@@ -204,6 +213,7 @@ mod tests {
     /// any other, colours and their later changes included.
     #[test]
     fn a_mesh_in_buffers_the_program_fills_looks_the_same() {
+        let _alone = alone();
         let direct = wgpu::Features::MAPPABLE_PRIMARY_BUFFERS;
         let (Ok(usual), Ok(filled)) = (
             pollster::block_on(HeadlessRenderer::with(|_| wgpu::Features::empty())),
@@ -225,7 +235,7 @@ mod tests {
         let n = cube.triangle_count();
         cube.colors = Some((0..n).map(|i| if i < n / 2 { [230, 30, 30, 255] } else { [30, 30, 230, 255] }).collect());
         let pictures = [&filled, &usual].map(|gpu| {
-            let mesh = gpu.renderer.upload(&gpu.device, &cube).unwrap();
+            let mesh = gpu.renderer.upload(&gpu.device, &gpu.queue, &cube).unwrap();
             let before = gpu.renderer.render_image(&gpu.device, &gpu.queue, &mesh, &view, 128, 128).unwrap();
             assert!(mesh.tint_triangles(&gpu.queue, &[0, 1, 2], [20, 200, 20, 255]));
             let after = gpu.renderer.render_image(&gpu.device, &gpu.queue, &mesh, &view, 128, 128).unwrap();

@@ -192,7 +192,7 @@ impl PanelMesh {
                     self.shown = None;
                 }
                 Some(prepared) => {
-                    let gpu = prepared.gpu.clone().unwrap_or_else(|| Arc::new(prepared.upload(device)));
+                    let gpu = prepared.gpu.clone().unwrap_or_else(|| Arc::new(prepared.upload(device, queue)));
                     let source = MeshSource::Memory { name: name.to_owned(), soup: prepared.soup.clone() };
                     self.centre = prepared.centre;
                     self.viewer.update_mesh(gpu.clone(), source);

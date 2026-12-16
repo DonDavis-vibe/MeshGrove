@@ -359,7 +359,7 @@ impl App {
             scan_pending: false,
             scan_refreshed: Instant::now(),
             model: ModelStatus::Idle,
-            meshes: MeshStore::new(rs.device.clone(), cc.egui_ctx.clone()),
+            meshes: MeshStore::new(rs.into(), cc.egui_ctx.clone()),
             turntable: Turntable::default(),
             plates: None,
             selection_changed: Instant::now(),
@@ -2365,6 +2365,12 @@ impl App {
                 self.set_viewer_mesh(None);
                 self.model = ModelStatus::Loading;
             }
+            MeshState::Growing(mesh) => {
+                let source = MeshSource::File { path, kind, plate: self.viewer_plate };
+                self.preview_viewer.grow_mesh(mesh.clone(), source.clone());
+                self.viewer.grow_mesh(mesh.clone(), source);
+                self.model = ModelStatus::Loading;
+            }
             MeshState::Failed(e) => {
                 let e = e.clone();
                 self.set_viewer_mesh(None);
@@ -3229,7 +3235,7 @@ impl App {
                     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     match &self.model {
-                        ModelStatus::Loading => {
+                        ModelStatus::Loading if !self.preview_viewer.has_mesh() => {
                             child.centered_and_justified(|ui| crate::ui::loading::mark_sized(ui, 44.0));
                         }
                         ModelStatus::Failed(e) => {
@@ -3659,9 +3665,9 @@ impl egui_tiles::Behavior<Pane> for PaneHost<'_> {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        crate::startup::frame_begins();
         let ctx = ui.ctx().clone();
         let rs = frame.wgpu_render_state().expect("wgpu renderer").clone();
+        crate::startup::frame_begins(&ctx, &rs.device);
         crate::ui::appearance::follow_system(&ctx);
         let _language = crate::ui::appearance::language();
         if self.nav.poll() {

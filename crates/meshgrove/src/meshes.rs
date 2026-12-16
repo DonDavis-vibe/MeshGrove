@@ -5,11 +5,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, unbounded};
 use meshgrove_core::Kind;
-use meshgrove_core::loaders::{self, threemf};
-use meshgrove_render::{GpuMesh, PreparedMesh};
+use meshgrove_core::loaders::{self, stl::BinaryStl, threemf};
+use meshgrove_render::{BlockSender, GpuMesh, PreparedMesh};
+
+use crate::stl_load::StlLoad;
 
 /// Kinds the viewer and turntable can show.
 pub fn viewable(kind: Kind) -> bool {
@@ -19,6 +22,14 @@ pub fn viewable(kind: Kind) -> bool {
 const VRAM_BUDGET: usize = 1536 << 20;
 /// Older requests beyond this are dropped: the user has moved on.
 const MAX_PENDING: usize = 4;
+/// A model that takes longer than this to load is shown while it does (one that is there
+/// sooner would only flicker), and then this often as far as it got.
+const SHOW_EARLY: Duration = Duration::from_millis(150);
+const SHOW_MORE: Duration = Duration::from_millis(60);
+/// The first frame waits this long for a model that had a head start and may be there any
+/// moment. Without it that frame shows an empty window, and drawing another takes longer than
+/// this where there is no graphics card.
+const FIRST_FRAME_WAITS: Duration = Duration::from_millis(40);
 
 pub struct ModelInfo {
     pub triangles: usize,
@@ -60,6 +71,9 @@ pub struct Loaded {
 
 pub enum MeshState {
     Loading,
+    /// As far as it is read: a big model on a slow disk. More of it shows in the same mesh as
+    /// it arrives, and a new one comes when its box grows; its facts are not known yet.
+    Growing(Arc<GpuMesh>),
     Ready(Loaded),
     Failed(String),
 }
@@ -76,7 +90,9 @@ type Pending = Arc<(Mutex<Vec<(MeshKey, Kind)>>, Condvar)>;
 pub struct MeshStore {
     slots: HashMap<MeshKey, Slot>,
     pending: Pending,
-    results: Receiver<(MeshKey, Result<Loaded, String>)>,
+    news: Receiver<(MeshKey, MeshState)>,
+    /// Until the first frame, if a model had a head start: what its parts are sent with.
+    head: Option<Arc<BlockSender>>,
     frame: u64,
 }
 
@@ -88,64 +104,104 @@ type Read = Result<(PreparedMesh, ModelInfo), String>;
 pub struct HeadStart {
     key: MeshKey,
     kind: Kind,
-    /// The model, and the ms its reading took.
-    read: Receiver<(Read, u128)>,
-    began: std::time::Instant,
+    reading: Reading,
+    began: Instant,
+}
+
+enum Reading {
+    /// Goes to the graphics card part by part.
+    Stl(StlLoad),
+    /// Comes as a whole, with the ms its reading took.
+    Whole(Receiver<(Read, u128)>),
 }
 
 impl HeadStart {
     /// Starts reading the model at `path` (its first plate, as a window shows it first).
     pub fn of(path: &Path) -> HeadStart {
-        let kind = Kind::from_file_name(&meshgrove_core::listing::file_name(path));
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        let file = path.to_path_buf();
-        let spawned = std::thread::Builder::new().name("mesh-head-start".into()).spawn(move || {
-            let began = std::time::Instant::now();
-            let read = read(&file, kind, None);
-            let read_ms = began.elapsed().as_millis();
-            let _ = tx.send((read.and_then(|(mesh, info)| prepare(&mesh, info)), read_ms));
-        });
-        if let Err(e) = spawned {
-            log::warn!("no head start for the first model: {e}");
-        }
-        HeadStart { key: (path.to_path_buf(), None), kind, read: rx, began: std::time::Instant::now() }
+        let (kind, began) = (Kind::from_file_name(&meshgrove_core::listing::file_name(path)), Instant::now());
+        let reading = match stl_in_parts(path, kind) {
+            Some(stl) => Reading::Stl(stl),
+            None => Reading::Whole(read_aside(path.to_path_buf(), kind)),
+        };
+        HeadStart { key: (path.to_path_buf(), None), kind, reading, began }
     }
 
-    /// Waits for the model and uploads it.
-    fn finish(self, device: &wgpu::Device) -> (MeshKey, Result<Loaded, String>) {
-        let Ok((read, read_ms)) = self.read.recv() else {
-            // Its thread never ran: read now, as any other model.
-            let loaded = load(&self.key.0, self.kind, None, device);
-            return (self.key, loaded);
-        };
-        let loaded = read.map(|(prepared, info)| upload(&prepared, info, device));
-        if let Ok(loaded) = &loaded {
-            log_loaded(&self.key.0, loaded, read_ms, self.began);
+    /// Waits for the model and uploads it; `show` gets it before all of it is there.
+    fn finish(self, gpu: &Gpu, sender: &Arc<BlockSender>, show: &dyn Fn(GpuMesh)) -> Result<Loaded, String> {
+        let path = &self.key.0;
+        match self.reading {
+            Reading::Stl(stl) => finish_stl(stl, path, sender, self.began, show),
+            Reading::Whole(read) => match read.recv() {
+                Ok((read, read_ms)) => read.map(|(prepared, info)| upload(&prepared, info, gpu)).inspect(|loaded| {
+                    log_loaded(path, loaded, read_ms, self.began);
+                }),
+                // Its thread never ran: read now, as any other model.
+                Err(_) => load(path, self.kind, None, gpu, sender, show),
+            },
         }
-        (self.key, loaded)
+    }
+}
+
+/// Reads a model on a thread of its own and makes it ready for the GPU.
+fn read_aside(path: PathBuf, kind: Kind) -> Receiver<(Read, u128)> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let spawned = std::thread::Builder::new().name("mesh-head-start".into()).spawn(move || {
+        let began = Instant::now();
+        let read = read(&path, kind, None);
+        let read_ms = began.elapsed().as_millis();
+        let _ = tx.send((read.and_then(|(mesh, info)| prepare(mesh, info)), read_ms));
+    });
+    if let Err(e) = spawned {
+        log::warn!("no head start for the first model: {e}");
+    }
+    rx
+}
+
+/// The graphics device models are uploaded to, and its queue.
+#[derive(Clone)]
+pub struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+impl From<&egui_wgpu::RenderState> for Gpu {
+    fn from(rs: &egui_wgpu::RenderState) -> Gpu {
+        Gpu { device: rs.device.clone(), queue: rs.queue.clone() }
     }
 }
 
 impl MeshStore {
-    pub fn new(device: wgpu::Device, ctx: egui::Context) -> MeshStore {
-        MeshStore::with_head_start(device, ctx, None)
+    pub fn new(gpu: Gpu, ctx: egui::Context) -> MeshStore {
+        MeshStore::with_head_start(gpu, ctx, None)
     }
 
     /// As [`MeshStore::new`], with a model whose reading began before (see [`HeadStart`]).
-    pub fn with_head_start(device: wgpu::Device, ctx: egui::Context, head: Option<HeadStart>) -> MeshStore {
+    pub fn with_head_start(gpu: Gpu, ctx: egui::Context, head: Option<HeadStart>) -> MeshStore {
         let pending: Pending = Arc::default();
-        let (tx, results) = unbounded();
+        let (tx, news) = unbounded();
         let queue = pending.clone();
+        let sender = crate::startup::block_sender(&gpu);
         // Asked for from the first frame on: it is on its way already.
         let slots = head.iter().map(|h| (h.key.clone(), Slot { state: MeshState::Loading, last_used: 0 })).collect();
+        let parts = head.is_some().then(|| sender.clone());
         std::thread::Builder::new()
             .name("mesh-loader".into())
             .spawn(move || {
+                let send = |key: &MeshKey, state: MeshState| {
+                    let sent = tx.send((key.clone(), state)).is_ok();
+                    ctx.request_repaint();
+                    sent
+                };
+                let state = |result| match result {
+                    Ok(loaded) => MeshState::Ready(loaded),
+                    Err(e) => MeshState::Failed(e),
+                };
                 if let Some(head) = head {
-                    if tx.send(head.finish(&device)).is_err() {
+                    let key = head.key.clone();
+                    let show = |part| _ = send(&key, MeshState::Growing(Arc::new(part)));
+                    if !send(&key, state(head.finish(&gpu, &sender, &show))) {
                         return;
                     }
-                    ctx.request_repaint();
                 }
                 loop {
                     let (key, kind) = {
@@ -158,28 +214,38 @@ impl MeshStore {
                             q = wake.wait(q).unwrap();
                         }
                     };
-                    let result = load(&key.0, kind, key.1, &device);
-                    if tx.send((key, result)).is_err() {
+                    let show = |part| _ = send(&key, MeshState::Growing(Arc::new(part)));
+                    if !send(&key, state(load(&key.0, kind, key.1, &gpu, &sender, &show))) {
                         return;
                     }
-                    ctx.request_repaint();
                 }
             })
             .expect("spawning mesh loader");
-        MeshStore { slots, pending, results, frame: 0 }
+        MeshStore { slots, pending, news, head: parts, frame: 0 }
     }
 
-    /// Call once per frame before any `request`: collects finished loads and evicts.
+    /// Call once per frame before any `request`: collects what was loaded and evicts.
     pub fn begin_frame(&mut self) {
         self.frame += 1;
-        while let Ok((key, result)) = self.results.try_recv() {
-            let state = match result {
-                Ok(loaded) => MeshState::Ready(loaded),
-                Err(e) => MeshState::Failed(e),
-            };
+        let mut first = self.head.take().and_then(|sender| self.head_started(&sender));
+        while let Some((key, state)) = first.take().or_else(|| self.news.try_recv().ok()) {
             self.slots.insert(key, Slot { state, last_used: self.frame });
         }
         self.evict();
+    }
+
+    /// Waits a moment for the model that had a head start ([`FIRST_FRAME_WAITS`]).
+    fn head_started(&self, sender: &BlockSender) -> Option<(MeshKey, MeshState)> {
+        let until = Instant::now() + FIRST_FRAME_WAITS;
+        while Instant::now() < until {
+            // Its parts are sent by this thread alone.
+            sender.send();
+            match self.news.recv_timeout(Duration::from_millis(1)) {
+                Err(RecvTimeoutError::Timeout) => {}
+                news => return news.ok(),
+            }
+        }
+        None
     }
 
     /// The model's state; starts loading it if it is unknown. Marks it as in use this frame.
@@ -208,46 +274,87 @@ impl MeshStore {
     /// Drops the loaded models whose path matches, so they load again (after a setting that
     /// changes how they are read).
     pub fn forget_where(&mut self, matches: impl Fn(&Path) -> bool) {
-        self.slots.retain(|(path, _), slot| matches!(slot.state, MeshState::Loading) || !matches(path));
+        let loading = |slot: &Slot| matches!(slot.state, MeshState::Loading | MeshState::Growing(_));
+        self.slots.retain(|(path, _), slot| loading(slot) || !matches(path));
     }
 
     fn evict(&mut self) {
-        let mut used: usize = self.slots.values().filter_map(|s| ready_bytes(&s.state)).sum();
+        let bytes = |slot: &Slot| match &slot.state {
+            MeshState::Ready(loaded) => loaded.mesh.byte_size(),
+            MeshState::Growing(mesh) => mesh.byte_size(),
+            _ => 0,
+        };
+        let mut used: usize = self.slots.values().map(bytes).sum();
         while used > VRAM_BUDGET {
             let victim = self
                 .slots
                 .iter()
-                .filter(|(_, s)| s.last_used < self.frame && ready_bytes(&s.state).is_some())
+                .filter(|(_, s)| s.last_used < self.frame && matches!(s.state, MeshState::Ready(_)))
                 .min_by_key(|(_, s)| s.last_used)
                 .map(|(p, _)| p.clone());
             let Some(victim) = victim else { break };
             if let Some(slot) = self.slots.remove(&victim) {
-                used -= ready_bytes(&slot.state).unwrap_or(0);
+                used -= bytes(&slot);
             }
         }
     }
 }
 
-fn ready_bytes(state: &MeshState) -> Option<usize> {
-    match state {
-        MeshState::Ready(l) => Some(l.mesh.byte_size()),
-        _ => None,
+/// Loads a model; `show` gets it before all of it is there, where that takes a while.
+fn load(
+    path: &Path,
+    kind: Kind,
+    plate: Option<usize>,
+    gpu: &Gpu,
+    sender: &Arc<BlockSender>,
+    show: &dyn Fn(GpuMesh),
+) -> Result<Loaded, String> {
+    let began = Instant::now();
+    if let Some(stl) = stl_in_parts(path, kind) {
+        return finish_stl(stl, path, sender, began, show);
     }
-}
-
-fn load(path: &Path, kind: Kind, plate: Option<usize>, device: &wgpu::Device) -> Result<Loaded, String> {
-    let began = std::time::Instant::now();
     let (mesh, info) = read(path, kind, plate)?;
     let read_ms = began.elapsed().as_millis();
-    let (prepared, info) = prepare(&mesh, info)?;
-    let loaded = upload(&prepared, info, device);
+    let (prepared, info) = prepare(mesh, info)?;
+    let loaded = upload(&prepared, info, gpu);
     log_loaded(path, &loaded, read_ms, began);
+    Ok(loaded)
+}
+
+/// Starts loading a model that can go to the graphics card part by part: a binary STL in a
+/// file of its own.
+fn stl_in_parts(path: &Path, kind: Kind) -> Option<StlLoad> {
+    let file = if kind == Kind::Stl { BinaryStl::open(path)? } else { return None };
+    Some(StlLoad::start(file, meshgrove_core::config::model_units().scale()))
+}
+
+fn finish_stl(
+    stl: StlLoad,
+    path: &Path,
+    sender: &Arc<BlockSender>,
+    began: Instant,
+    show: &dyn Fn(GpuMesh),
+) -> Result<Loaded, String> {
+    stl.give(sender);
+    let mut patience = SHOW_EARLY;
+    let done = loop {
+        if let Some(done) = stl.wait(patience) {
+            break done?;
+        }
+        if let Some(mesh) = stl.so_far(SHOW_EARLY) {
+            show(mesh);
+        }
+        patience = SHOW_MORE;
+    };
+    let info = ModelInfo { triangles: stl.triangles(), size_mm: done.size_mm, ..ModelInfo::plain() };
+    let loaded = Loaded { mesh: Arc::new(done.mesh), info: Arc::new(info) };
+    log_loaded(path, &loaded, done.read_ms, began);
     Ok(loaded)
 }
 
 /// How long a model took: reading its file, and all of it from the request until it is on the
 /// GPU (a head start waits for the GPU in between).
-fn log_loaded(path: &Path, loaded: &Loaded, read_ms: u128, began: std::time::Instant) {
+fn log_loaded(path: &Path, loaded: &Loaded, read_ms: u128, began: Instant) {
     let (name, triangles) = (meshgrove_core::listing::file_name(path), loaded.info.triangles);
     let all = began.elapsed().as_millis();
     log::info!("loaded {name}: {triangles} triangles, read in {read_ms} ms, ready after {all} ms");
@@ -300,7 +407,7 @@ fn read(path: &Path, kind: Kind, plate: Option<usize>) -> Result<(meshgrove_core
 }
 
 /// The work on a read model that needs no GPU: its facts, and its mesh made ready to upload.
-fn prepare(mesh: &meshgrove_core::Mesh, mut info: ModelInfo) -> Read {
+fn prepare(mesh: meshgrove_core::Mesh, mut info: ModelInfo) -> Read {
     // 3MF files report their own count: split paint must not inflate it.
     if info.triangles == 0 {
         info.triangles = mesh.triangle_count();
@@ -310,6 +417,6 @@ fn prepare(mesh: &meshgrove_core::Mesh, mut info: ModelInfo) -> Read {
     Ok((prepared, info))
 }
 
-fn upload(prepared: &PreparedMesh, info: ModelInfo, device: &wgpu::Device) -> Loaded {
-    Loaded { mesh: Arc::new(prepared.upload(device)), info: Arc::new(info) }
+fn upload(prepared: &PreparedMesh, info: ModelInfo, gpu: &Gpu) -> Loaded {
+    Loaded { mesh: Arc::new(prepared.upload(&gpu.device, &gpu.queue)), info: Arc::new(info) }
 }

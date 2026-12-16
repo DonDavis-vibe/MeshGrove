@@ -24,17 +24,16 @@ use crate::ui::viewer::SpaceInput;
 use crate::ui::{EditorList, SlicerList, appearance};
 
 /// Shows `files` (models, at least one) and returns once the last of their windows is closed.
-pub fn run(config: Config, files: Vec<PathBuf>) -> eframe::Result {
+/// `graphics` is the device its windows are drawn with, being made.
+pub fn run(config: Config, files: Vec<PathBuf>, graphics: Option<startup::Graphics>) -> eframe::Result {
     // The window and the graphics take a moment to start: the first model is read meanwhile.
     let head = files.first().map(|f| HeadStart::of(f));
     let looked_up = LookedUp::start(&config);
     let name = files.first().map(|f| listing::file_name(f)).unwrap_or_default();
     let own_title_bar = appearance::own_title_bar(config.title_bar);
-    let options =
-        startup::native_options(model_window::viewport(&name, model_window::icon(crate::app_icon), own_title_bar));
-    eframe::run_native(
-        "meshgrove",
-        options,
+    startup::run(
+        model_window::viewport(&name, model_window::icon(crate::app_icon), own_title_bar),
+        graphics,
         Box::new(move |cc| {
             Ok(Box::new(ViewerApp::new(cc, config, &files, head, looked_up).map_err(|e| e.into_boxed_dyn_error())?))
         }),
@@ -113,7 +112,7 @@ impl ViewerApp {
         let app = ViewerApp {
             title,
             windows,
-            meshes: MeshStore::with_head_start(rs.device.clone(), cc.egui_ctx.clone(), head),
+            meshes: MeshStore::with_head_start(rs.into(), cc.egui_ctx.clone(), head),
             checks: ShownChecks::start(cc.egui_ctx.clone()),
             renderer,
             printers,
@@ -150,9 +149,9 @@ impl ViewerApp {
 
 impl eframe::App for ViewerApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        startup::frame_begins();
         let ctx = ui.ctx().clone();
         let rs = frame.wgpu_render_state().expect("wgpu renderer").clone();
+        startup::frame_begins(&ctx, &rs.device);
         appearance::follow_system(&ctx);
         let _language = appearance::language();
         let programs = &self.programs;
@@ -200,6 +199,9 @@ impl eframe::App for ViewerApp {
             }
         }
         startup::first_frame();
+        if self.windows.first().is_some_and(ModelWindow::growing) {
+            startup::first_part();
+        }
         if self.windows.first().is_some_and(ModelWindow::loaded) {
             startup::first_model(&ctx);
         }

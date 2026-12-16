@@ -1,16 +1,25 @@
 //! What the main window and a start with model files alone (`viewer_app`) set up alike: the
 //! look, and the programs and printers of the settings.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use meshgrove_core::config::{Config, Program, Slicer};
 use meshgrove_core::listing;
 use meshgrove_core::printer::{self, Printer};
 use meshgrove_core::{Kind, programs};
 
+use meshgrove_render::{BlockSender, Renderer};
+use winit::dpi::PhysicalSize;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::window::{Window, WindowId};
+
 use crate::actions;
+use crate::meshes::Gpu;
 
 static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
@@ -33,7 +42,15 @@ static MODEL_DRAWN: AtomicBool = AtomicBool::new(false);
 /// A frame begins, so what the frame before drew has been handed to the screen: notes once
 /// each when that was the first frame and the first frame with the model. Call it first thing
 /// in every frame.
-pub fn frame_begins() {
+pub fn frame_begins(ctx: &egui::Context, device: &wgpu::Device) {
+    // egui may go over a frame twice before it is drawn, the first one above all.
+    if ctx.current_pass_index() > 0 {
+        return;
+    }
+    #[cfg(windows)]
+    curtain::frame(ctx, device);
+    #[cfg(not(windows))]
+    let _ = device;
     static FRAME: std::sync::Once = std::sync::Once::new();
     static MODEL: std::sync::Once = std::sync::Once::new();
     if FRAME_DRAWN.load(Ordering::Relaxed) {
@@ -54,6 +71,12 @@ pub fn first_frame() {
     });
 }
 
+/// A part of the first model is drawn, the rest is being read: noted once.
+pub fn first_part() {
+    static NOTED: std::sync::Once = std::sync::Once::new();
+    NOTED.call_once(|| mark("first part of the model drawn"));
+}
+
 /// The first model is drawn into a frame: noted once. Asks for one more frame, whose
 /// beginning says when this one reached the screen ([`frame_begins`]).
 pub fn first_model(ctx: &egui::Context) {
@@ -65,36 +88,299 @@ pub fn first_model(ctx: &egui::Context) {
     });
 }
 
-/// How a window of the program is started: drawn with wgpu, on a device that has what the
-/// 3D views need of a software renderer ([`meshgrove_render::device_features`]: nothing
-/// where a graphics card draws). Under Windows on DirectX where a graphics card speaks it.
-pub fn native_options(viewport: egui::ViewportBuilder) -> eframe::NativeOptions {
-    let mut options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Wgpu, ..Default::default() };
-    let mut first = None;
-    if let egui_wgpu::WgpuSetup::CreateNew(new) = &mut options.wgpu_options.wgpu_setup {
-        new.instance_descriptor.flags.remove(meshgrove_render::UNUSED_INSTANCE_FLAGS);
-        let usual = new.device_descriptor.clone();
-        new.device_descriptor = std::sync::Arc::new(move |adapter| {
-            let mut descriptor = usual(adapter);
-            descriptor.required_features |= meshgrove_render::device_features(adapter);
-            descriptor
-        });
-        // Left to itself wgpu takes Vulkan on Windows where the driver has it (NVIDIA's
-        // does), which starts some 50 to 150 ms slower than DirectX on the same card.
-        // WGPU_BACKEND still decides when it is set.
-        if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
-            first = first_choice(new, wgpu::Backends::DX12);
+/// The graphics device of the program's windows, made on a thread of its own from the start's
+/// first moment: that takes the longest of everything, and the window itself needs it only
+/// once the window system has answered and the window is there.
+pub struct Graphics(std::thread::JoinHandle<Option<egui_wgpu::WgpuSetupExisting>>);
+
+impl Graphics {
+    /// Where one graphics interface is the right one beforehand. Otherwise `None`, and the
+    /// device is made after the window, by wgpu's choice (WGPU_BACKEND decides when it is set).
+    ///
+    /// Windows: DirectX. Left to itself wgpu takes Vulkan there where the driver has it
+    /// (NVIDIA's does), which starts some 50 to 150 ms slower on the same card. Linux: Vulkan,
+    /// as wgpu would choose.
+    pub fn start() -> Option<Graphics> {
+        let backends = match () {
+            () if std::env::var_os("WGPU_BACKEND").is_some() => return None,
+            () if cfg!(windows) => wgpu::Backends::DX12,
+            () if cfg!(target_os = "linux") => wgpu::Backends::VULKAN,
+            () => return None,
+        };
+        let make = move || {
+            let device = first_choice(&wgpu_setup(), backends);
+            mark("graphics device");
+            if let Some(made) = &device {
+                let renderer = Renderer::for_window(&made.device, &made.adapter);
+                *AHEAD.lock().unwrap_or_else(|p| p.into_inner()) = Some((made.device.clone(), renderer));
+            }
+            device
+        };
+        std::thread::Builder::new().name("graphics-start".into()).spawn(make).ok().map(Graphics)
+    }
+
+    fn join(self) -> Option<egui_wgpu::WgpuSetupExisting> {
+        self.0.join().ok()?
+    }
+}
+
+/// Windows shows a new window empty at first, and for some 200 ms lets it grow and fade in, so
+/// that the model is there and cannot be seen well. The program's first window stays behind a
+/// curtain instead until its first frame is drawn, and is then there at once. From then on it
+/// moves as any other.
+#[cfg(windows)]
+mod curtain {
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::time::Duration;
+
+    use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
+    };
+
+    /// The window is there after this time whatever happens (no frame may come for long).
+    const AT_THE_LATEST: Duration = Duration::from_millis(1000);
+
+    /// The window behind the curtain, 0 without one.
+    static WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+    /// Before the first frame, while `window` is hidden: eframe lets it show once that frame is
+    /// sent to the graphics card.
+    pub fn close(window: &winit::window::Window) {
+        let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) else { return };
+        let handle = handle.hwnd.get();
+        let later = move || {
+            std::thread::sleep(AT_THE_LATEST);
+            open();
+            set(handle, DWMWA_TRANSITIONS_FORCEDISABLED, false);
+        };
+        if std::thread::Builder::new().name("curtain".into()).spawn(later).is_ok() {
+            set(handle, DWMWA_TRANSITIONS_FORCEDISABLED, true);
+            set(handle, DWMWA_CLOAK, true);
+            WINDOW.store(handle, Ordering::Release);
         }
     }
-    if let Some(device) = first {
-        options.wgpu_options.wgpu_setup = egui_wgpu::WgpuSetup::Existing(device);
+
+    /// A frame begins. With the second the window shows behind the curtain, and the first is in
+    /// it as soon as it is drawn.
+    pub fn frame(ctx: &egui::Context, device: &wgpu::Device) {
+        static FIRST: AtomicBool = AtomicBool::new(true);
+        if FIRST.swap(false, Ordering::Relaxed) {
+            ctx.request_repaint();
+        } else if WINDOW.load(Ordering::Relaxed) != 0 {
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            open();
+        }
     }
-    options
+
+    fn open() {
+        let window = WINDOW.swap(0, Ordering::AcqRel);
+        if window != 0 {
+            set(window, DWMWA_CLOAK, false);
+            super::mark("window shown");
+        }
+    }
+
+    fn set(window: isize, attribute: DWMWINDOWATTRIBUTE, on: bool) {
+        let on = windows_sys::core::BOOL::from(on);
+        // SAFETY: the attribute is read from a BOOL that lives until the call returns. A window
+        // that is gone by then is an error Windows reports and nothing else.
+        let result = unsafe {
+            DwmSetWindowAttribute(window as _, attribute as u32, (&raw const on).cast(), size_of_val(&on) as u32)
+        };
+        if result < 0 {
+            log::debug!("the window's attribute {attribute} stays as it is: {result:#x}");
+        }
+    }
+}
+
+/// Runs the program's window (named `viewport` in its settings), drawn with wgpu on the device
+/// `graphics` made or is making, until it is closed.
+pub fn run(
+    viewport: egui::ViewportBuilder,
+    graphics: Option<Graphics>,
+    creator: eframe::AppCreator<'_>,
+) -> eframe::Result {
+    use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
+    // Reaches the window system while the graphics start.
+    let mut events = EventLoop::with_user_event().build()?;
+    *NUDGE.lock().unwrap_or_else(|p| p.into_inner()) = Some(events.create_proxy());
+    mark("window system");
+    let options = |setup: egui_wgpu::WgpuSetup| {
+        let mut options = eframe::NativeOptions {
+            viewport: viewport.clone(),
+            renderer: eframe::Renderer::Wgpu,
+            ..Default::default()
+        };
+        options.wgpu_options.wgpu_setup = setup;
+        options
+    };
+    // The program starts once it has a window to draw in. It is still there afterwards where
+    // the card cannot draw in the window system's windows (an X server on another computer,
+    // say): then a second window lets wgpu choose what can.
+    let creator = Cell::new(Some(creator));
+    let failed = Cell::new(None);
+    let known = Known::default();
+    let device = graphics.and_then(Graphics::join).map(egui_wgpu::WgpuSetup::from);
+    for setup in device.into_iter().chain([wgpu_setup().into()]) {
+        let start: eframe::AppCreator<'_> = Box::new(|cc| {
+            let create = creator.take().ok_or("the program has started already")?;
+            #[cfg(windows)]
+            if let Some(window) = cc.winit_window() {
+                // Its surface was made with this size a moment ago.
+                known.replace(Some((Arc::downgrade(window), window.inner_size())));
+                curtain::close(window);
+            }
+            create(cc).map_err(|e| {
+                let message = e.to_string();
+                failed.set(Some(e));
+                message.into()
+            })
+        });
+        let app = eframe::create_native("meshgrove", options(setup), start, &events);
+        let mut windows = Windows { app, known: &known };
+        events.run_app_on_demand(&mut windows)?;
+        drop(windows);
+        if let Some(error) = failed.take() {
+            return Err(eframe::Error::AppCreation(error));
+        }
+        let waiting = creator.take();
+        if waiting.is_none() {
+            return Ok(());
+        }
+        creator.set(waiting);
+    }
+    Err(eframe::Error::AppCreation("no graphics for the window".into()))
+}
+
+/// Wakes the thread of the windows ([`Windows`]).
+static NUDGE: Mutex<Option<EventLoopProxy<eframe::UserEvent>>> = Mutex::new(None);
+static SENDER: OnceLock<Arc<BlockSender>> = OnceLock::new();
+
+/// Sends the models other threads load to the windows' graphics card.
+pub fn block_sender(gpu: &Gpu) -> Arc<BlockSender> {
+    let nudge = || {
+        if let Some(proxy) = &*NUDGE.lock().unwrap_or_else(|p| p.into_inner()) {
+            let (viewport_id, when) = (egui::ViewportId::ROOT, std::time::Instant::now());
+            let _ =
+                proxy.send_event(eframe::UserEvent::RequestRepaint { viewport_id, when, cumulative_pass_nr: NO_PASS });
+        }
+    };
+    SENDER.get_or_init(|| Arc::new(BlockSender::new(&gpu.device, &gpu.queue, nudge))).clone()
+}
+
+/// No frame has this number: marks the event that asks for [`BlockSender::send`].
+const NO_PASS: u64 = u64::MAX;
+
+/// The program's windows. Their thread sends the parts of a model as soon as it is asked to,
+/// also between two frames: waiting for the next one would make big models slower.
+struct Windows<'a> {
+    app: eframe::EframeWinitApplication<'a>,
+    known: &'a Known,
+}
+
+/// The program's first window and the size eframe knows it has.
+type Known = RefCell<Option<(Weak<Window>, PhysicalSize<u32>)>>;
+
+/// Whether `event` tells eframe a size it knows. While its first window opens Windows sends a
+/// few that are outdated already, and for each eframe would make the surface it draws on anew
+/// (in the size the window has, whatever the event says) and wait for the graphics card.
+fn known_size(known: &Known, window: WindowId, event: &WindowEvent) -> bool {
+    let (WindowEvent::Resized(_), Some((first, size))) = (event, &mut *known.borrow_mut()) else { return false };
+    let Some(first) = first.upgrade().filter(|first| first.id() == window) else { return false };
+    let now = first.inner_size();
+    std::mem::replace(size, now) == now
+}
+
+impl winit::application::ApplicationHandler<eframe::UserEvent> for Windows<'_> {
+    fn user_event(&mut self, events: &ActiveEventLoop, event: eframe::UserEvent) {
+        match event {
+            eframe::UserEvent::RequestRepaint { cumulative_pass_nr: NO_PASS, .. } => {
+                if let Some(sender) = SENDER.get() {
+                    sender.send();
+                }
+            }
+            event => self.app.user_event(events, event),
+        }
+    }
+
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        self.app.resumed(events);
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, window: WindowId, event: WindowEvent) {
+        if !known_size(self.known, window, &event) {
+            self.app.window_event(events, window, event);
+        }
+    }
+
+    fn new_events(&mut self, events: &ActiveEventLoop, cause: winit::event::StartCause) {
+        self.app.new_events(events, cause);
+    }
+
+    fn device_event(
+        &mut self,
+        events: &ActiveEventLoop,
+        device: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        self.app.device_event(events, device, event);
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.app.about_to_wait(events);
+    }
+
+    fn suspended(&mut self, events: &ActiveEventLoop) {
+        self.app.suspended(events);
+    }
+
+    fn exiting(&mut self, events: &ActiveEventLoop) {
+        self.app.exiting(events);
+    }
+
+    fn memory_warning(&mut self, events: &ActiveEventLoop) {
+        self.app.memory_warning(events);
+    }
+}
+
+/// Ends the program once its windows are closed and everything is saved.
+///
+/// A model may still be on its way to the graphics card then. Left to itself the end of the
+/// program has the graphics driver clean up beside the threads that bring it there, and
+/// NVIDIA's crashes over that under Linux: so that work is left out. (Windows ends the threads
+/// first.)
+pub fn leave() {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        // SAFETY: ends the process at once; nothing of it is needed any more.
+        unsafe { libc::_exit(0) }
+    }
+}
+
+/// How a device for the windows is made: with what the 3D views need of a software renderer
+/// ([`meshgrove_render::device_features`]: nothing where a graphics card draws).
+fn wgpu_setup() -> egui_wgpu::WgpuSetupCreateNew {
+    let mut new = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    new.instance_descriptor.flags.remove(meshgrove_render::UNUSED_INSTANCE_FLAGS);
+    let usual = new.device_descriptor.clone();
+    new.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut descriptor = usual(adapter);
+        descriptor.required_features |= meshgrove_render::device_features(adapter);
+        descriptor
+    });
+    new
 }
 
 /// The device a window gets from `backends` alone, as `new` would make it: where those find
-/// a graphics card. Otherwise `None`, and wgpu chooses among all its backends as usual (an
-/// older card may speak only OpenGL, a virtual machine has no card at all).
+/// a graphics card, or where there is none at all ([`meshgrove_render::without_card`]).
+/// Otherwise `None`, and wgpu chooses among all its backends as usual (an older card may speak
+/// only OpenGL).
+///
+/// Under Linux also `None` where there are several cards: which of them can show a window is
+/// known only once there is one.
 fn first_choice(new: &egui_wgpu::WgpuSetupCreateNew, backends: wgpu::Backends) -> Option<egui_wgpu::WgpuSetupExisting> {
     let usual = &new.instance_descriptor;
     let instance = wgpu::InstanceDescriptor {
@@ -104,10 +390,15 @@ fn first_choice(new: &egui_wgpu::WgpuSetupCreateNew, backends: wgpu::Backends) -
         memory_budget_thresholds: usual.memory_budget_thresholds,
         display: None,
     };
-    let Some((instance, adapter, device, queue)) =
-        meshgrove_render::graphics_card_device(instance, new.power_preference, &*new.device_descriptor)
-    else {
-        log::info!("graphics: no graphics card on {backends:?}, wgpu chooses among all its interfaces");
+    let several_matter = cfg!(target_os = "linux");
+    let Some((instance, adapter, device, queue)) = meshgrove_render::graphics_card_device(
+        instance,
+        new.power_preference,
+        several_matter,
+        &meshgrove_render::without_card,
+        &*new.device_descriptor,
+    ) else {
+        log::info!("graphics: no graphics card for sure on {backends:?}, wgpu chooses among all its interfaces");
         return None;
     };
     let info = adapter.get_info();
@@ -117,9 +408,17 @@ fn first_choice(new: &egui_wgpu::WgpuSetupCreateNew, backends: wgpu::Backends) -
 
 static SOFTWARE: AtomicBool = AtomicBool::new(false);
 
+/// The renderer [`Graphics`] made for its device: the shader of the 3D views is translated while
+/// the window opens.
+static AHEAD: Mutex<Option<(wgpu::Device, Renderer)>> = Mutex::new(None);
+
 /// The renderer of the 3D views of this program's windows.
-pub fn renderer(rs: &egui_wgpu::RenderState) -> meshgrove_render::Renderer {
-    let renderer = meshgrove_render::Renderer::for_window(&rs.device, &rs.adapter);
+pub fn renderer(rs: &egui_wgpu::RenderState) -> Renderer {
+    let ahead = AHEAD.lock().unwrap_or_else(|p| p.into_inner()).take();
+    let renderer = match ahead {
+        Some((device, renderer)) if device == rs.device => renderer,
+        _ => Renderer::for_window(&rs.device, &rs.adapter),
+    };
     SOFTWARE.store(renderer.software(), Ordering::Relaxed);
     mark("renderer");
     renderer
@@ -255,25 +554,24 @@ pub fn printers(config: &mut Config) -> Vec<Printer> {
 mod tests {
     use super::*;
 
-    /// A backend that finds a graphics card gives a window its device; one that finds only a
-    /// software renderer (or nothing) leaves the choice to wgpu.
+    /// A backend that finds a graphics card gives a window its device. One that finds only a
+    /// software renderer does where there is no card at all, else it leaves the choice to wgpu.
     #[test]
-    fn a_graphics_card_is_taken_first_and_a_software_renderer_is_not() {
-        let Some(egui_wgpu::WgpuSetup::CreateNew(new)) =
-            Some(native_options(egui::ViewportBuilder::default()).wgpu_options.wgpu_setup)
-        else {
-            return; // Windows with a graphics card: already chosen.
-        };
+    fn a_graphics_card_is_taken_first_and_a_software_renderer_only_without_one() {
+        let new = wgpu_setup();
         assert!(!new.instance_descriptor.flags.intersects(meshgrove_render::UNUSED_INSTANCE_FLAGS));
         // The thumbnails' renderer asks the same backends for the adapter they prefer.
         let backend = wgpu::Backends::PRIMARY;
         let found = meshgrove_render::HeadlessRenderer::new().ok().map(|gpu| gpu.adapter_info.device_type);
         match (found, first_choice(&new, backend)) {
-            (Some(wgpu::DeviceType::Cpu) | None, chosen) => assert!(chosen.is_none()),
+            (Some(wgpu::DeviceType::Cpu) | None, chosen) => {
+                assert!(chosen.is_none() || meshgrove_render::without_card())
+            }
             (Some(_), Some(device)) => {
                 assert_ne!(device.adapter.get_info().device_type, wgpu::DeviceType::Cpu);
                 assert_eq!(device.device.limits().max_texture_dimension_2d, 8192, "the limits egui asks for");
             }
+            (Some(_), None) if cfg!(target_os = "linux") => eprintln!("several graphics cards"),
             (Some(kind), None) => panic!("a {kind:?} adapter was not taken"),
         }
     }

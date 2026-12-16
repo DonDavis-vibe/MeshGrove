@@ -9,6 +9,7 @@
 [workspace]
 resolver = "3"
 members = ["solidcraft-*"]
+exclude = ["egui-wgpu"]
 
 [workspace.package]
 # SolidCraft's version at the vendored commit (UPSTREAM_COMMIT).

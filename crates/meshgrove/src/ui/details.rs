@@ -156,7 +156,7 @@ pub fn preview(ui: &mut Ui, cx: DetailsContext<'_>) -> DetailsOutput {
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         match cx.model {
-            ModelStatus::Loading => {
+            ModelStatus::Loading if !cx.viewer.has_mesh() => {
                 child.centered_and_justified(|ui| crate::ui::loading::mark_sized(ui, 44.0));
             }
             ModelStatus::Failed(e) => {

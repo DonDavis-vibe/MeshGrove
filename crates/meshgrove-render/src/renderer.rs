@@ -1,15 +1,15 @@
 use glam::{Mat4, Quat, Vec2, Vec3};
 use meshgrove_core::{Aabb, Mesh};
-use std::sync::{Arc, OnceLock};
-use wgpu::util::DeviceExt;
+use std::borrow::Cow;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::upload::upload_around;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// sRGB so the shader can work in linear light and PNGs / egui get gamma-correct pixels.
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 const FOV_Y_DEG: f32 = 28.0;
-/// Keeps vertex buffers well below wgpu's default 256 MiB `max_buffer_size`.
-const MAX_CHUNK_BYTES: usize = 64 << 20;
 
 /// How the camera frames the model.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -75,16 +75,24 @@ struct Uniforms {
     fill_dir: [f32; 4],
     /// x: the width of the triangles' edges in pixels, 0 for none.
     wire: [f32; 4],
+    /// xyz: [`GpuMesh::origin`].
+    origin: [f32; 4],
 }
 
-/// A mesh uploaded to the GPU, recentred on its bounding-box centre for float precision.
+/// A mesh uploaded to the GPU. It is shown recentred on its bounding-box centre, for float
+/// precision.
 pub struct GpuMesh {
-    chunks: Vec<Chunk>,
+    pub(crate) chunks: Vec<Chunk>,
     /// Vertices in each chunk but the last (a multiple of three).
-    per_chunk: usize,
-    /// Bounds relative to the uploaded (recentred) coordinates.
+    pub(crate) per_chunk: usize,
+    /// The centre, in the coordinates of the vertex buffers. The shader takes it from every
+    /// vertex: a file's triangles can be uploaded before all are read and the centre is known.
+    pub(crate) origin: Vec3,
+    /// Bounds in the recentred coordinates.
     pub bounds: Aabb,
     pub triangle_count: usize,
+    /// More triangles are on their way into the vertex buffers: held while some go there.
+    pub(crate) filling: Option<Arc<Mutex<()>>>,
 }
 
 /// The model colour of [`ViewParams::default`] as sRGB bytes: what a mesh with colours of its
@@ -95,16 +103,26 @@ pub fn default_model_color() -> [u8; 4] {
 }
 
 /// One vertex buffer of positions, plus one of sRGB colours for coloured meshes.
-struct Chunk {
-    positions: wgpu::Buffer,
-    colors: Option<wgpu::Buffer>,
-    vertices: u32,
+pub(crate) struct Chunk {
+    pub(crate) positions: wgpu::Buffer,
+    pub(crate) colors: Option<wgpu::Buffer>,
+    pub(crate) vertices: u32,
 }
 
 impl GpuMesh {
     /// GPU memory used by the vertex buffers.
     pub fn byte_size(&self) -> usize {
         self.chunks.iter().map(|c| c.vertices as usize * if c.colors.is_some() { 16 } else { 12 }).sum()
+    }
+
+    /// Submits `encoder`, in which this mesh was drawn. Not with the queue itself: between
+    /// making a submission ready and sending it wgpu lets others write to the same buffers, and
+    /// what they write is then taken for not there yet and cleared, after it arrived. A mesh
+    /// that is still being filled waits for its turn here.
+    pub fn submit(&self, queue: &wgpu::Queue, encoder: wgpu::CommandEncoder) -> wgpu::SubmissionIndex {
+        let drawing = encoder.finish();
+        let _turn = self.filling.as_ref().map(|turn| turn.lock().unwrap_or_else(|p| p.into_inner()));
+        queue.submit([drawing])
     }
 
     /// Whether the mesh brings its own colours (and ignores `ViewParams::model_color`).
@@ -330,8 +348,8 @@ impl Renderer {
         self.software
     }
 
-    pub fn upload(&self, device: &wgpu::Device, mesh: &Mesh) -> Option<GpuMesh> {
-        upload_mesh(device, mesh)
+    pub fn upload(&self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Mesh) -> Option<GpuMesh> {
+        upload_mesh(device, queue, mesh)
     }
 
     /// Where a view of a window is drawn. `extra_usage` lets callers add e.g.
@@ -415,8 +433,8 @@ impl Renderer {
         }
     }
 
-    /// Records one draw of `mesh` into `target`. The uniform write goes through the queue,
-    /// so draw a given target at most once per submission.
+    /// Records one draw of `mesh` into `target`, to be sent with [`GpuMesh::submit`]. The
+    /// uniform write goes through the queue, so draw a given target at most once per submission.
     pub fn draw(
         &self,
         queue: &wgpu::Queue,
@@ -441,7 +459,7 @@ impl Renderer {
     ) {
         let aspect = target.width as f32 / target.height as f32;
         let camera = Camera::fit(bounds, view, aspect);
-        queue.write_buffer(&target.uniforms, 0, bytemuck::bytes_of(&camera.uniforms(view)));
+        queue.write_buffer(&target.uniforms, 0, bytemuck::bytes_of(&camera.uniforms(view, mesh.origin)));
 
         let [r, g, b, a] = view.background;
         // Clear values are linear and premultiplied, matching what egui and our PNG export expect.
@@ -495,17 +513,27 @@ impl Renderer {
 pub const UNUSED_INSTANCE_FLAGS: wgpu::InstanceFlags = wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
 
 /// A device on the adapter of `instance` (its backends) that a graphics card drives, the one
-/// `power` prefers, made with `descriptor`; `None` where those backends find only a software
-/// renderer or none at all, or the device cannot be made.
+/// `power` prefers, made with `descriptor`; `None` where those backends find none at all, or the
+/// device cannot be made. Where they find only a software renderer `software` decides about
+/// that one. With `only_card` also `None` where they find more than one card.
 ///
 /// For a window that should take one graphics interface where it can, and leave the choice
 /// among all of them to wgpu where it cannot.
 pub fn graphics_card_device(
     instance: wgpu::InstanceDescriptor,
     power: wgpu::PowerPreference,
+    only_card: bool,
+    software: &dyn Fn() -> bool,
     descriptor: &dyn Fn(&wgpu::Adapter) -> wgpu::DeviceDescriptor<'static>,
 ) -> Option<(wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::new(instance);
+    let card = |adapter: &wgpu::Adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu;
+    if only_card {
+        let cards = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        if cards.iter().filter(|a| card(a)).count() != 1 {
+            return None;
+        }
+    }
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: power,
         force_fallback_adapter: false,
@@ -513,11 +541,25 @@ pub fn graphics_card_device(
         apply_limit_buckets: false,
     }))
     .ok()?;
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+    if !card(&adapter) && !software() {
         return None;
     }
     let (device, queue) = pollster::block_on(adapter.request_device(&descriptor(&adapter))).ok()?;
     Some((instance, adapter, device, queue))
+}
+
+/// Whether a Windows that has no graphics card for DirectX has none for OpenGL either. Then
+/// there is none (a virtual machine, a remote session): every driver for Windows speaks OpenGL,
+/// and wgpu would come to DirectX's software renderer too, after trying everything once more.
+pub fn without_card() -> bool {
+    let opengl = || {
+        let instance = wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::GL,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        };
+        pollster::block_on(wgpu::Instance::new(instance).enumerate_adapters(wgpu::Backends::GL))
+    };
+    cfg!(windows) && opengl().iter().all(|adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu)
 }
 
 /// What a device of `adapter` needs beyond the usual so that meshes reach it quickly: ask
@@ -556,9 +598,10 @@ pub fn project_point(bounds: &Aabb, view: &ViewParams, aspect: f32, point: Vec3)
     (clip.w > 1e-6).then(|| Vec2::new(clip.x / clip.w, clip.y / clip.w))
 }
 
-/// Uploads a mesh; needs only the device, so it can run on a background thread.
-pub fn upload_mesh(device: &wgpu::Device, mesh: &Mesh) -> Option<GpuMesh> {
-    Some(PreparedMesh::of(mesh)?.upload(device))
+/// Uploads a mesh; needs no window, so it can run on a background thread.
+pub fn upload_mesh(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Mesh) -> Option<GpuMesh> {
+    let (soup, bounds) = (mesh.soup(), mesh.bounds()?);
+    Some(upload_around(device, queue, &soup, bounds.center(), bounds, mesh.soup_colors().as_deref()))
 }
 
 /// A mesh made ready for the GPU before there is one: the work [`upload_mesh`] does on the CPU.
@@ -570,62 +613,19 @@ pub struct PreparedMesh {
 }
 
 impl PreparedMesh {
-    /// The mesh recentred on its bounding-box centre; none for an empty mesh.
-    pub fn of(mesh: &Mesh) -> Option<PreparedMesh> {
-        let bounds = mesh.bounds()?;
-        let center = bounds.center();
-        let soup: Vec<[f32; 3]> = mesh.to_soup().into_iter().map(|p| (Vec3::from(p) - center).to_array()).collect();
-        let colors = mesh.soup_colors().filter(|c| c.len() == soup.len());
-        let bounds = Aabb { min: bounds.min - center, max: bounds.max - center };
+    /// None for an empty mesh.
+    pub fn of(mesh: Mesh) -> Option<PreparedMesh> {
+        let (bounds, colors) = (mesh.bounds()?, mesh.soup_colors());
+        let soup = match mesh.soup() {
+            Cow::Owned(soup) => soup,
+            Cow::Borrowed(_) => mesh.positions,
+        };
         Some(PreparedMesh { soup, colors, bounds })
     }
 
-    pub fn upload(&self, device: &wgpu::Device) -> GpuMesh {
-        upload_soup(device, &self.soup, self.bounds, self.colors.as_deref())
+    pub fn upload(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> GpuMesh {
+        upload_around(device, queue, &self.soup, self.bounds.center(), self.bounds, self.colors.as_deref())
     }
-}
-
-/// Uploads a triangle soup that is already recentred, with `bounds` in those coordinates, and
-/// one sRGB colour per vertex if it has them. Colours can be changed later
-/// ([`GpuMesh::set_triangle_colors`]). For a caller that keeps the soup (to pick on it): one
-/// soup serves the GPU and the picking.
-pub fn upload_soup(device: &wgpu::Device, soup: &[[f32; 3]], bounds: Aabb, colors: Option<&[[u8; 4]]>) -> GpuMesh {
-    let colors = colors.filter(|c| c.len() == soup.len());
-    let per_chunk = (MAX_CHUNK_BYTES / 12) / 3 * 3;
-    // On a software renderer the program fills the buffers itself ([`device_features`]).
-    let direct = device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
-    let buffer = |label, contents: &[u8], usage: wgpu::BufferUsages| {
-        if !direct {
-            return device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                usage,
-            });
-        }
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: contents.len() as u64,
-            usage: usage | wgpu::BufferUsages::MAP_WRITE,
-            mapped_at_creation: true,
-        });
-        buffer.slice(..).get_mapped_range_mut().expect("mapped at creation").copy_from_slice(contents);
-        buffer.unmap();
-        buffer
-    };
-    let chunks = soup
-        .chunks(per_chunk)
-        .enumerate()
-        .map(|(i, chunk)| Chunk {
-            positions: buffer("meshgrove mesh vertices", bytemuck::cast_slice(chunk), wgpu::BufferUsages::VERTEX),
-            colors: colors.map(|c| {
-                let start = i * per_chunk;
-                let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-                buffer("meshgrove mesh colours", bytemuck::cast_slice(&c[start..start + chunk.len()]), usage)
-            }),
-            vertices: chunk.len() as u32,
-        })
-        .collect();
-    GpuMesh { chunks, per_chunk, bounds, triangle_count: soup.len() / 3 }
 }
 
 struct Camera {
@@ -769,7 +769,7 @@ impl Camera {
         Camera { eye, target, view_proj: proj * view_m, right, up, forward }
     }
 
-    fn uniforms(&self, view: &ViewParams) -> Uniforms {
+    fn uniforms(&self, view: &ViewParams, origin: Vec3) -> Uniforms {
         let [r, g, b] = view.model_color.map(srgb_to_linear);
         let to_eye = -self.forward;
         let key = (-self.right * 0.45 + self.up * 0.55 + to_eye * 0.75).normalize();
@@ -781,6 +781,7 @@ impl Camera {
             key_dir: key.extend(0.0).to_array(),
             fill_dir: fill.extend(0.0).to_array(),
             wire: [view.edges.max(0.0), 0.0, 0.0, 0.0],
+            origin: origin.extend(0.0).to_array(),
         }
     }
 }

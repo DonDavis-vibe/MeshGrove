@@ -184,6 +184,10 @@ Schließen-Kreuz schließt es.
 Die Kamera dreht sich immer um die Mitte des Modells und hält dabei denselben Abstand. Das
 Modell springt oder zoomt also nicht, während du es drehst.
 
+Eine große binäre STL auf einer langsamen Platte ist schon zu sehen, während sie noch gelesen
+wird, und füllt sich auf. Drehen und zoomen geht dabei schon; Messen, Bild und Fakten kommen mit
+dem ganzen Modell.
+
 Die Knöpfe über der Ansicht:
 
 - **🎥 Ansicht:** springt zu einer Standardansicht: schräg (Standard), vorne, hinten, links,
