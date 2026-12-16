@@ -2915,8 +2915,10 @@ impl App {
     fn central(&mut self, ui: &mut Ui, rs: &egui_wgpu::RenderState) {
         let message = match (&self.view, &self.nav.listing) {
             (View::Folder, Listing::Loading) | (View::Flatten { entries: None, .. }, _) => {
+                // Large, as nothing else is in the files area yet; smaller only where that is.
+                let side = ui.available_size().min_elem().min(132.0);
                 ui.centered_and_justified(|ui| {
-                    crate::ui::loading::mark_sized(ui, 44.0).on_hover_text(t!("gallery.loading"))
+                    crate::ui::loading::mark_sized(ui, side).on_hover_text(t!("gallery.loading"))
                 });
                 return;
             }
@@ -2931,7 +2933,7 @@ impl App {
             {
                 ui.vertical_centered(|ui| {
                     ui.add_space((ui.available_height() * 0.4).max(0.0));
-                    crate::ui::settings_kit::busy(ui);
+                    crate::ui::loading::mark_sized(ui, 3.0 * ui.spacing().interact_size.y);
                     ui.weak(t!("search.opening"));
                 });
                 return;
