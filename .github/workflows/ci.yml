@@ -42,9 +42,9 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install libarchive pkg-config
 
-      # libarchive from the pinned vcpkg release that the packages are built with: the runner's own
-      # vcpkg is always the newest, and a renamed library there once broke the link. The cache is
-      # saved right away so that a later failing step does not throw the build away.
+      # libarchive from the pinned vcpkg release that the packages are built with, not from the runner's
+      # own vcpkg, which is always the newest. The cache is saved right away so that a later failing
+      # step does not throw the build away.
       - name: vcpkg cache (Windows)
         id: vcpkg-cache
         if: runner.os == 'Windows'
@@ -76,8 +76,11 @@ jobs:
           targets: wasm32-wasip2
       # Only main writes the cache: pull requests read it but would only fill the repository's
       # 10 GB with entries no other run can use, pushing out the ones that matter.
+      # On Windows the cached build results name libarchive's libraries and their folder, and cargo does
+      # not look at them again when these change: so they belong to one state of packaging/vcpkg.
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ runner.os == 'Windows' && hashFiles('packaging/vcpkg/**') || '' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo fmt --all --check
