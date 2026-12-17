@@ -82,6 +82,8 @@ fn is_model_file(path: &Path) -> bool {
 
 fn main() -> eframe::Result {
     startup::begin();
+    #[cfg(windows)]
+    startup::read_ahead::start();
     show()?;
     startup::leave();
     Ok(())

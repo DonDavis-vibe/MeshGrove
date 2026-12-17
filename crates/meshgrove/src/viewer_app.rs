@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::Context as _;
+use crossbeam_channel::{Receiver, TryRecvError};
 use egui::{Ui, ViewportCommand};
 use meshgrove_core::config::Config;
 use meshgrove_core::listing::{self, Entry};
@@ -28,39 +29,26 @@ use crate::ui::{EditorList, SlicerList, appearance};
 pub fn run(config: Config, files: Vec<PathBuf>, graphics: Option<startup::Graphics>) -> eframe::Result {
     // The window and the graphics take a moment to start: the first model is read meanwhile.
     let head = files.first().map(|f| HeadStart::of(f));
-    let looked_up = LookedUp::start(&config);
     let name = files.first().map(|f| listing::file_name(f)).unwrap_or_default();
     let own_title_bar = appearance::own_title_bar(config.title_bar);
     startup::run(
         model_window::viewport(&name, model_window::icon(crate::app_icon), own_title_bar),
         graphics,
         Box::new(move |cc| {
-            Ok(Box::new(ViewerApp::new(cc, config, &files, head, looked_up).map_err(|e| e.into_boxed_dyn_error())?))
+            Ok(Box::new(ViewerApp::new(cc, config, &files, head).map_err(|e| e.into_boxed_dyn_error())?))
         }),
     )
 }
 
-/// The printers and programs of the settings, looked up while the window and the graphics
-/// start: where the settings name none, finding them reads other programs' files, which took
-/// some 30 ms of the start under Windows.
-struct LookedUp(std::thread::JoinHandle<(Config, Vec<Printer>, Programs)>);
-
-impl LookedUp {
-    fn start(config: &Config) -> Option<LookedUp> {
-        let config = config.clone();
-        std::thread::Builder::new()
-            .name("printers-programs".into())
-            .spawn(move || LookedUp::now(config))
-            .ok()
-            .map(LookedUp)
-    }
-
-    /// Found here if the settings never named any; only the main window writes them down.
-    fn now(mut config: Config) -> (Config, Vec<Printer>, Programs) {
-        let printers = startup::printers(&mut config);
-        let programs = Programs::of(&mut config);
-        (config, printers, programs)
-    }
+/// The search for the slicers, mesh editors and printers the settings do not name. That is so at
+/// every start where the main window never wrote any settings, or where no mesh editor is
+/// installed. The window does not wait for it, nor for the drive it keeps busy. Only the main
+/// window writes down what is found.
+enum Search {
+    /// Begins once the first frame is on the screen.
+    Due,
+    Running(Receiver<Config>),
+    Over,
 }
 
 struct ViewerApp {
@@ -74,6 +62,7 @@ struct ViewerApp {
     renderer: Renderer,
     printers: Vec<Printer>,
     programs: Programs,
+    search: Search,
     spacemouse: SpaceMouse,
     brand: egui::TextureHandle,
     screenshot: Option<ScreenshotHook>,
@@ -85,7 +74,6 @@ impl ViewerApp {
         config: Config,
         files: &[PathBuf],
         head: Option<HeadStart>,
-        looked_up: Option<LookedUp>,
     ) -> anyhow::Result<ViewerApp> {
         let rs = cc.wgpu_render_state.as_ref().context("eframe was not started with the wgpu renderer")?;
         startup::mark("window and graphics");
@@ -104,19 +92,15 @@ impl ViewerApp {
         }
         let title = first.title();
         let renderer = startup::renderer(rs);
-        let (config, printers, programs) = match looked_up.map(|l| l.0.join()) {
-            Some(Ok(found)) => found,
-            _ => LookedUp::now(config),
-        };
-        startup::mark("printers and programs");
         let app = ViewerApp {
             title,
             windows,
             meshes: MeshStore::with_head_start(rs.into(), cc.egui_ctx.clone(), head),
             checks: ShownChecks::start(cc.egui_ctx.clone()),
             renderer,
-            printers,
-            programs,
+            printers: startup::printers(&config),
+            programs: Programs::of(&config),
+            search: if startup::all_named(&config) { Search::Over } else { Search::Due },
             spacemouse: SpaceMouse::start(cc.egui_ctx.clone()),
             brand: startup::brand(&cc.egui_ctx),
             screenshot,
@@ -124,6 +108,44 @@ impl ViewerApp {
         };
         startup::mark("viewer set up");
         Ok(app)
+    }
+
+    /// Finds the programs and printers the settings do not name, beside the windows; their
+    /// buttons are there a moment after the model.
+    fn find_unnamed(&mut self, ctx: &egui::Context) {
+        // egui may go over a frame twice before it is drawn, the first one above all.
+        if ctx.current_pass_index() > 0 {
+            return;
+        }
+        match &self.search {
+            Search::Due if startup::first_frame_drawn() => {
+                let (found, search) = crossbeam_channel::bounded(1);
+                let (mut config, ctx) = (self.config.clone(), ctx.clone());
+                let spawned = std::thread::Builder::new().name("printers-programs".into()).spawn(move || {
+                    startup::find_unnamed(&mut config);
+                    let _ = found.send(config);
+                    ctx.request_repaint();
+                });
+                self.search = match spawned {
+                    Ok(_) => Search::Running(search),
+                    Err(e) => {
+                        log::warn!("no search for programs and printers: {e}");
+                        Search::Over
+                    }
+                };
+            }
+            Search::Due => ctx.request_repaint(),
+            Search::Running(found) => match found.try_recv() {
+                Ok(config) => {
+                    (self.programs, self.printers) = (Programs::of(&config), startup::printers(&config));
+                    (self.config, self.search) = (config, Search::Over);
+                    startup::mark("printers and programs found");
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.search = Search::Over,
+            },
+            Search::Over => {}
+        }
     }
 
     /// Does what a window asked for; what to tell the user in that window, if anything.
@@ -152,6 +174,7 @@ impl eframe::App for ViewerApp {
         let ctx = ui.ctx().clone();
         let rs = frame.wgpu_render_state().expect("wgpu renderer").clone();
         startup::frame_begins(&ctx, &rs.device);
+        self.find_unnamed(&ctx);
         appearance::follow_system(&ctx);
         let _language = appearance::language();
         let programs = &self.programs;

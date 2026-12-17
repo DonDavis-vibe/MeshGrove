@@ -36,6 +36,73 @@ pub fn mark(what: &str) {
     }
 }
 
+/// Windows brings a program into memory as it runs, some 20 KB at a time from all over the file.
+/// From an SSD that is nothing. From a hard disk those are hundreds of waits of 10 ms each, and
+/// of 50 ms while everything else starts too after booting: many seconds without a window. There
+/// the file is read as a whole instead, beside the start.
+#[cfg(windows)]
+pub mod read_ahead {
+    use std::ffi::c_void;
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Memory::{PrefetchVirtualMemory, WIN32_MEMORY_RANGE_ENTRY};
+    use windows_sys::Win32::System::ProcessStatus::{K32GetModuleInformation, MODULEINFO};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    /// Read at once: long enough that finding the place on the disk hardly counts, short enough
+    /// that the rest of the start, which waits for the same disk, gets its turns.
+    const PART: usize = 1 << 20;
+    /// What one look at the drive reads.
+    const PAGE: usize = 4096;
+    /// A page from memory takes microseconds and one from an SSD well below a millisecond. A
+    /// hard disk needs some 8 ms only to find it.
+    const SLOW: Duration = Duration::from_millis(4);
+
+    pub fn start() {
+        let read = || {
+            let Some((at, len)) = program() else { return };
+            let parts = || (0..len).step_by(PART).map(|from| (at.wrapping_byte_add(from), PART.min(len - from)));
+            // One page of each part tells whether the drive is slow: some of them are in memory
+            // already (what started the program and the virus scanner have read there), and all
+            // of them when it ran a moment ago.
+            let slow = parts().any(|(part, _)| {
+                let began = Instant::now();
+                prefetch(part, PAGE);
+                began.elapsed() >= SLOW
+            });
+            if slow {
+                parts().for_each(|(part, len)| _ = prefetch(part, len));
+                super::mark("program read ahead");
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("read-ahead".into()).spawn(read) {
+            log::debug!("the program is read as it runs: {e}");
+        }
+    }
+
+    /// Where this program lies in memory, and its length.
+    pub(super) fn program() -> Option<(*mut c_void, usize)> {
+        let mut info = MODULEINFO::default();
+        // SAFETY: both handles are this process' own and need no closing; `info` is written up
+        // to the size given.
+        let known = unsafe {
+            let program = GetModuleHandleW(std::ptr::null());
+            K32GetModuleInformation(GetCurrentProcess(), program, &mut info, size_of::<MODULEINFO>() as u32)
+        };
+        (known != 0).then_some((info.lpBaseOfDll, info.SizeOfImage as usize))
+    }
+
+    /// Has Windows read a piece of this program, if it is not in memory yet, and waits for it.
+    /// Says whether Windows did.
+    pub(super) fn prefetch(at: *mut c_void, len: usize) -> bool {
+        let range = WIN32_MEMORY_RANGE_ENTRY { VirtualAddress: at, NumberOfBytes: len };
+        // SAFETY: only a hint on addresses of this process, which changes nothing in them; one
+        // that Windows does not want to follow is an error and nothing else.
+        unsafe { PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0) != 0 }
+    }
+}
+
 static FRAME_DRAWN: AtomicBool = AtomicBool::new(false);
 static MODEL_DRAWN: AtomicBool = AtomicBool::new(false);
 
@@ -69,6 +136,11 @@ pub fn first_frame() {
         mark("first frame drawn");
         FRAME_DRAWN.store(true, Ordering::Relaxed);
     });
+}
+
+/// Whether the first frame is drawn. A frame that begins finds it on the screen.
+pub fn first_frame_drawn() -> bool {
+    FRAME_DRAWN.load(Ordering::Relaxed)
 }
 
 /// A part of the first model is drawn, the rest is being read: noted once.
@@ -464,6 +536,40 @@ pub fn brand(ctx: &egui::Context) -> egui::TextureHandle {
     ctx.load_texture("brand", icon, egui::TextureOptions::LINEAR)
 }
 
+/// Whether the settings name slicers, mesh editors and printers, if only none of them.
+pub fn all_named(config: &Config) -> bool {
+    config.slicers.is_some() && config.editors.is_some() && config.printers.is_some()
+}
+
+/// Names in `config` what the settings never did: all the slicers and mesh editors that are
+/// installed, and all the printers the slicers know. That walks through every program's folder
+/// and the slicers' profiles: some 30 ms, and much longer the first time after booting.
+pub fn find_unnamed(config: &mut Config) {
+    if config.slicers.is_none() {
+        let found: Vec<Slicer> = programs::detect_slicers().into_iter().map(|d| d.program).collect();
+        if found.is_empty() {
+            log::info!("no slicer found; models open with the default application");
+        } else {
+            config.default_slicer = found.first().map(|s| s.name.clone());
+            config.slicers = Some(found);
+        }
+    }
+    if config.editors.is_none() {
+        let found: Vec<Program> = programs::detect_editors().into_iter().map(|d| d.program).collect();
+        if !found.is_empty() {
+            config.default_editor = found.first().map(|e| e.name.clone());
+            config.editors = Some(found);
+        }
+    }
+    if config.printers.is_none() {
+        let found = printer::detect_all();
+        if !found.is_empty() {
+            config.default_printer = found.first().map(|d| d.printer.name.clone());
+            config.printers = Some(found.into_iter().map(|d| d.printer).collect());
+        }
+    }
+}
+
 /// The slicers and mesh editors the "open in" entries offer.
 pub struct Programs {
     pub slicers: Vec<Slicer>,
@@ -474,32 +580,14 @@ pub struct Programs {
 }
 
 impl Programs {
-    /// Those of the settings. Where none were ever chosen there, all that are installed, which
-    /// `config` holds from then on.
-    pub fn of(config: &mut Config) -> Programs {
-        if config.slicers.is_none() {
-            let found: Vec<Slicer> = programs::detect_slicers().into_iter().map(|d| d.program).collect();
-            if !found.is_empty() {
-                config.default_slicer = found.first().map(|s| s.name.clone());
-                config.slicers = Some(found);
-            }
-        }
+    /// Those of the settings.
+    pub fn of(config: &Config) -> Programs {
         let slicers = config.slicers.clone().unwrap_or_default();
         for s in &slicers {
             log::info!("slicer: {} ({})", s.name, s.program.display());
         }
-        if slicers.is_empty() {
-            log::info!("no slicer found; models open with the default application");
-        }
         let default_slicer = Config::default_slicer_index(&slicers, config.default_slicer.as_deref());
         let slicer_names = slicers.iter().map(|s| s.name.clone()).collect();
-        if config.editors.is_none() {
-            let found: Vec<Program> = programs::detect_editors().into_iter().map(|d| d.program).collect();
-            if !found.is_empty() {
-                config.default_editor = found.first().map(|e| e.name.clone());
-                config.editors = Some(found);
-            }
-        }
         let editors = config.editors.clone().unwrap_or_default();
         for e in &editors {
             log::info!("mesh editor: {} ({})", e.name, e.program.display());
@@ -547,16 +635,8 @@ fn kind_of(path: &Path) -> Kind {
     Kind::from_file_name(&listing::file_name(path))
 }
 
-/// The printers of the settings, in their order. Where none were ever chosen there, all the
-/// slicers know, which `config` holds from then on.
-pub fn printers(config: &mut Config) -> Vec<Printer> {
-    if config.printers.is_none() {
-        let found = printer::detect_all();
-        if !found.is_empty() {
-            config.default_printer = found.first().map(|d| d.printer.name.clone());
-            config.printers = Some(found.into_iter().map(|d| d.printer).collect());
-        }
-    }
+/// The printers of the settings, in their order.
+pub fn printers(config: &Config) -> Vec<Printer> {
     let printers = config.printers_in_order();
     for p in &printers {
         log::info!("printer: {} ({} × {} × {} mm)", p.name, p.x, p.y, p.z);
@@ -567,6 +647,16 @@ pub fn printers(config: &mut Config) -> Vec<Printer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows takes the hint for the whole program, from its first page to its last.
+    #[cfg(windows)]
+    #[test]
+    fn the_whole_program_can_be_read_ahead() {
+        let (at, len) = read_ahead::program().unwrap();
+        let file = std::fs::metadata(std::env::current_exe().unwrap()).unwrap().len();
+        assert!(len as u64 > file / 2, "{len} bytes in memory, {file} in the file");
+        assert!(read_ahead::prefetch(at, len));
+    }
 
     /// A backend that finds a graphics card gives a window its device. One that finds only a
     /// software renderer does where there is no card at all, else it leaves the choice to wgpu.
