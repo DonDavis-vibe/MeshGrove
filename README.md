@@ -40,10 +40,15 @@ fast (Rust, rendered on the GPU through [wgpu](https://wgpu.rs), no Electron, no
 for big libraries on spinning hard drives, and free software under the GPL, with no account,
 subscription or telemetry.
 
+**A quick viewer comes with it.** *Open with → Meshgrove Viewer* shows a model alone in its
+window, without loading the library. A 1 GB STL is on the screen within a second of the program's
+start ([measured](https://github.com/DonDavis-vibe/MeshGrove/releases/tag/v0.16.0) with a GeForce RTX 3070 Ti),
+and ← and → leaf through the folder ([guide](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.md#the-3d-viewer-and-its-tools)).
+
 ## Features
 
 - **Gallery and list view:** previews for STL, 3MF, STEP, OBJ, PLY, glTF/GLB, G-code, images, PDFs and readmes; folder and archive tiles show a mosaic of what is inside; models spin when you point at them ([guide](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.md#browsing-the-gallery))
-- **3D viewer:** in the side pane, as a large preview (Space) or in a window of its own; measuring in mm, standard views, picture export, 3D mice ([guide](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.md#the-3d-viewer-and-its-tools))
+- **3D viewer:** in the side pane, as a large preview (Space) or in a window of its own, also straight from the file manager; measuring in mm, standard views, picture export, 3D mice ([guide](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.md#the-3d-viewer-and-its-tools))
 - **3MF projects in colour:** the slicer's plate pictures, filament colours per part, painted models and material colours
 - **Archives:** ZIP, 7z, RAR and TAR open like folders; unpack, pack and add to ZIPs ([guide](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.md#archives-zip-7z-rar-tar))
 - **Library and search:** one index of all your model folders, searched instantly: `dragon ext:3mf tag:painted is:unprinted` ([guide](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.md#library-search-and-filters))

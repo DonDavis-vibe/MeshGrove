@@ -40,10 +40,15 @@ einem Klick. Deine Ordner bleiben, wie sie sind: Nichts bewegt sich ohne dein Ok
 Grafikkarte über [wgpu](https://wgpu.rs), kein Electron, kein Server), gemacht für große
 Sammlungen auf Festplatten und freie Software unter der GPL, ohne Konto, Abo oder Telemetrie.
 
+**Ein schneller Viewer ist auch dabei.** *Öffnen mit → Meshgrove Viewer* zeigt ein Modell allein in
+seinem Fenster, ohne die Bibliothek zu laden. Eine 1 GB große STL ist in weniger als einer Sekunde
+nach dem Programmstart zu sehen ([gemessen](https://github.com/DonDavis-vibe/MeshGrove/releases/tag/v0.16.0) mit einer GeForce RTX 3070 Ti),
+und mit ← und → blätterst du durch den Ordner ([Anleitung](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.de.md#der-3d-viewer-und-seine-werkzeuge)).
+
 ## Funktionen
 
 - **Galerie und Listenansicht:** Vorschauen für STL, 3MF, STEP, OBJ, PLY, glTF/GLB, G-code, Bilder, PDFs und Readmes; Ordner- und Archiv-Kacheln zeigen ein Mosaik ihres Inhalts; Modelle drehen sich, wenn die Maus darüber ist ([Anleitung](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.de.md#die-galerie))
-- **3D-Viewer:** in der Seitenleiste, als große Vorschau (Leertaste) oder im eigenen Fenster; Messen in mm, Standardansichten, Bildexport, 3D-Mäuse ([Anleitung](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.de.md#der-3d-viewer-und-seine-werkzeuge))
+- **3D-Viewer:** in der Seitenleiste, als große Vorschau (Leertaste) oder im eigenen Fenster, auch direkt aus dem Dateimanager; Messen in mm, Standardansichten, Bildexport, 3D-Mäuse ([Anleitung](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.de.md#der-3d-viewer-und-seine-werkzeuge))
 - **3MF-Projekte in Farbe:** die Plattenbilder des Slicers, Filamentfarben pro Teil, bemalte Modelle und Materialfarben
 - **Archive:** ZIP, 7z, RAR und TAR öffnen wie Ordner; entpacken, packen und zu ZIPs hinzufügen ([Anleitung](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.de.md#archive-zip-7z-rar-tar))
 - **Bibliothek und Suche:** ein Index aller deiner Modellordner, sofort durchsucht: `drache ext:3mf tag:bemalt is:ungedruckt` ([Anleitung](https://github.com/DonDavis-vibe/MeshGrove/blob/main/docs/guide.de.md#bibliothek-suche-und-filter))
