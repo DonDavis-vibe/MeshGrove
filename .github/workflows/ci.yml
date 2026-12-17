@@ -42,28 +42,33 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install libarchive pkg-config
 
-      # libarchive takes ~25 minutes to build; the cache is saved right away so that a later
-      # failing step does not throw the build away.
+      # libarchive from the pinned vcpkg release that the packages are built with: the runner's own
+      # vcpkg is always the newest, and a renamed library there once broke the link. The cache is
+      # saved right away so that a later failing step does not throw the build away.
       - name: vcpkg cache (Windows)
         id: vcpkg-cache
         if: runner.os == 'Windows'
         uses: actions/cache/restore@v4
         with:
-          path: C:/vcpkg/installed
-          key: vcpkg-libarchive-x64-windows-static-v2
+          path: ${{ runner.temp }}/vcpkg/installed
+          key: vcpkg-libarchive-windows-${{ hashFiles('packaging/vcpkg/**') }}
       - name: libarchive (Windows, static through vcpkg)
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          LIBARCHIVE_ONLY: "1"
+          TRIPLET: x64-windows-static-meshgrove
         run: |
-          echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT" >> "$GITHUB_ENV"
-          echo "VCPKGRS_TRIPLET=x64-windows-static" >> "$GITHUB_ENV"
-          "$VCPKG_INSTALLATION_ROOT/vcpkg" install libarchive:x64-windows-static
+          root=$(cygpath -m "$RUNNER_TEMP/vcpkg")
+          packaging/vcpkg/install.sh "$root" "$TRIPLET"
+          echo "VCPKG_ROOT=$root" >> "$GITHUB_ENV"
+          echo "VCPKGRS_TRIPLET=$TRIPLET" >> "$GITHUB_ENV"
       - name: Save vcpkg cache (Windows)
         if: runner.os == 'Windows' && steps.vcpkg-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: C:/vcpkg/installed
-          key: vcpkg-libarchive-x64-windows-static-v2
+          path: ${{ runner.temp }}/vcpkg/installed
+          key: vcpkg-libarchive-windows-${{ hashFiles('packaging/vcpkg/**') }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:

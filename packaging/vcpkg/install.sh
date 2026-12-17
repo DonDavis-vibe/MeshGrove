@@ -4,12 +4,11 @@
 #   packaging/vcpkg/install.sh VCPKG_DIR TRIPLET...
 # VCPKG_DIR may already hold an installed/ folder from a cache; the libraries end up in
 # VCPKG_DIR/installed/<triplet>. The triplets live in packaging/vcpkg/triplets.
+# With LIBARCHIVE_ONLY=1 it leaves OpenCascade out, as the Windows tests of the CI do.
 set -euo pipefail
 VCPKG_TAG=2026.10.16
-PORTS=(
-    "libarchive[core,bzip2,lz4,lzma,zstd]"
-    "opencascade[core]"
-)
+PORTS=("libarchive[core,bzip2,lz4,lzma,zstd]")
+[[ -n "${LIBARCHIVE_ONLY:-}" ]] || PORTS+=("opencascade[core]")
 here=$(cd "$(dirname "$0")" && pwd)
 root=$1
 shift

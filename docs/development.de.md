@@ -59,8 +59,8 @@ cargo run --release -p meshgrove -- ~/3D-Modelle
 **Windows** (MSVC-Toolchain):
 
 ```powershell
-# libarchive als statische Bibliothek über vcpkg
-git clone https://github.com/microsoft/vcpkg C:\vcpkg
+# libarchive als statische Bibliothek über vcpkg, in der Fassung, mit der auch die Pakete gebaut werden
+git clone --branch 2026.10.16 https://github.com/microsoft/vcpkg C:\vcpkg
 C:\vcpkg\bootstrap-vcpkg.bat
 C:\vcpkg\vcpkg install libarchive:x64-windows-static
 $env:VCPKG_ROOT = "C:\vcpkg"; $env:VCPKGRS_TRIPLET = "x64-windows-static"
