@@ -91,8 +91,16 @@ libc = "0.2"
 clipboard-rs = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-# The first window shows once it has something to show (startup.rs).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+# The first window shows once it has something to show, and the program is read ahead from a slow
+# drive (both startup.rs).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
 # 3D mouse (SpaceMouse): the HID devices of Windows and macOS (Linux reads /dev/hidraw itself).
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
 

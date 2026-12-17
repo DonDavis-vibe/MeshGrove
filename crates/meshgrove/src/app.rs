@@ -308,8 +308,9 @@ impl App {
         startup::mark("window and graphics");
         let mut config = config;
         startup::look(&cc.egui_ctx, &config);
-        let programs = Programs::of(&mut config);
-        let printers = startup::printers(&mut config);
+        startup::find_unnamed(&mut config);
+        let programs = Programs::of(&config);
+        let printers = startup::printers(&config);
         let cache = ThumbCache::new(ThumbCache::default_location().context("no cache directory")?);
         let db_path = Library::default_location().context("no data directory")?;
         let library = LibraryService::start(db_path.clone(), config.library_roots.clone(), cc.egui_ctx.clone());

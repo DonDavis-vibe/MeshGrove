@@ -13,6 +13,7 @@ Video, screenshots and every download at a glance: [meshgrove.redneck-design.de]
 - The graphics come up from the program's first moment, beside the reading of the model instead of after the window.
 - A large binary STL on a slow drive shows while it is still being read, and fills in. You can turn and zoom it meanwhile.
 - On Windows the window no longer opens empty and fades in: it is there at once, with the model in it. A start also no longer spends 65 ms on translating a part of the interface's shader that no window uses.
+- The first start after booting Windows is quicker too. The model window no longer waits for the search for slicers, mesh editors and printers that the settings do not name: their buttons follow a moment after the model. And from a hard disk, Meshgrove reads its program file as a whole instead of in hundreds of small pieces, which took a little over half the time in our tests. From an SSD there was not much to save.
 - Until the model shows, from 0.15 to 0.16, the file in the system's cache:
 
 | | small | 116 MiB | 500 MB | 1 GB |
