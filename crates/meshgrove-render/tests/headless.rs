@@ -167,3 +167,106 @@ fn wireframe_draws_the_edges_on_the_surface() {
     let lit = dark.pixels().zip(dark_wired.pixels()).filter(|(a, b)| brightness(b) > brightness(a) + 90).count();
     assert!(lit > 200, "light lines on a dark surface: {lit}");
 }
+
+/// A window's picture: a filled surface, a picture larger than life of which a part was replaced,
+/// and something half transparent over both.
+fn window(gpu: &HeadlessRenderer, mut renderer: egui_wgpu::Renderer) -> Vec<u8> {
+    use egui::epaint::{ClippedPrimitive, ImageDelta, Mesh, Primitive, Vertex};
+    use egui::{Color32, ColorImage, Rect, TextureId, TextureOptions, pos2};
+    use egui_wgpu::wgpu;
+
+    const SIZE: [u32; 2] = [128, 64];
+    let (device, queue, _) = gpu.parts();
+    let picture = |width: usize, height: usize, blue: u8| {
+        let pixel = |i: usize| Color32::from_rgb((i % width * 6) as u8, (i / width * 9) as u8, blue);
+        ColorImage::new([width, height], (0..width * height).map(pixel).collect())
+    };
+    let id = TextureId::Managed(1);
+    let white = ColorImage::new([1, 1], vec![Color32::WHITE]);
+    renderer.update_texture(device, queue, TextureId::default(), &ImageDelta::full(white, TextureOptions::LINEAR));
+    renderer.update_texture(device, queue, id, &ImageDelta::full(picture(37, 23, 40), TextureOptions::LINEAR));
+    let part = ImageDelta::partial([3, 2], picture(11, 7, 200), TextureOptions::LINEAR);
+    renderer.update_texture(device, queue, id, &part);
+
+    let quad = |texture_id, rect: Rect, color| {
+        let corner = |x: f32, y: f32| Vertex { pos: rect.lerp_inside(egui::vec2(x, y)), uv: pos2(x, y), color };
+        let vertices = vec![corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)];
+        let mesh = Mesh { indices: vec![0, 1, 2, 2, 1, 3], vertices, texture_id };
+        ClippedPrimitive { clip_rect: Rect::EVERYTHING, primitive: Primitive::Mesh(mesh) }
+    };
+    let jobs = [
+        quad(TextureId::default(), Rect::from_min_max(pos2(0.0, 0.0), pos2(128.0, 60.0)), Color32::from_gray(90)),
+        quad(id, Rect::from_min_max(pos2(5.3, 4.7), pos2(117.1, 55.2)), Color32::WHITE),
+        quad(
+            TextureId::default(),
+            Rect::from_min_max(pos2(60.5, 20.0), pos2(128.0, 64.0)),
+            Color32::from_black_alpha(99),
+        ),
+    ];
+    let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: SIZE, pixels_per_point: 1.0 };
+    let size = wgpu::Extent3d { width: SIZE[0], height: SIZE[1], depth_or_array_layers: 1 };
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let back = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(SIZE[0] * SIZE[1] * 4),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    renderer.update_buffers(device, queue, &mut encoder, &jobs, &screen);
+    let view = target.create_view(&Default::default());
+    let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            depth_slice: None,
+        })],
+        ..Default::default()
+    });
+    renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
+    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIZE[0] * 4), rows_per_image: None };
+    encoder.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &back, layout }, size);
+    queue.submit([encoder.finish()]);
+    back.map_async(wgpu::MapMode::Read, .., |mapped| mapped.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    back.get_mapped_range(..).unwrap().to_vec()
+}
+
+/// Meshgrove's changes to egui's renderer (vendor/PATCHES.md) are for speed and change nothing
+/// that is seen: how Windows' software renderer reads textures, and where the shapes and pictures
+/// for it lie.
+#[test]
+fn a_window_looks_the_same_whatever_makes_it_quick() {
+    let Some(gpu) = gpu() else { return };
+    let renderer = |predictable_texture_filtering| {
+        let options = egui_wgpu::RendererOptions { predictable_texture_filtering, ..Default::default() };
+        egui_wgpu::Renderer::new(gpu.parts().0, egui_wgpu::wgpu::TextureFormat::Rgba8Unorm, options)
+    };
+    let expected = window(&gpu, renderer(true));
+    assert!(expected.chunks(4).any(|p| p[2] > 150) && expected.chunks(4).any(|p| p[0] > 180), "the picture shows");
+
+    let usual = window(&gpu, renderer(false));
+    let off = usual.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    assert!(off <= 2, "a pixel is {off} levels off");
+
+    #[cfg(windows)]
+    {
+        let mut quick = renderer(false);
+        quick.buffer_from = Some(|device, data, usage| {
+            let made = meshgrove_render::buffer_from(device, data, usage);
+            assert!(made.is_some() || device.adapter_info().backend != egui_wgpu::wgpu::Backend::Dx12);
+            made
+        });
+        assert!(window(&gpu, quick) == usual);
+    }
+}

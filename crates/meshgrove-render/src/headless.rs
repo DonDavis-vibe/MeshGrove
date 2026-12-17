@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use image::RgbaImage;
 use meshgrove_core::Mesh;
 
@@ -15,18 +17,36 @@ pub enum RenderError {
     Readback(String),
 }
 
-/// A GPU device without any window, for thumbnails and the Dolphin thumbnailer.
-/// Backend selection honours `WGPU_BACKEND` / `WGPU_ADAPTER_NAME` (e.g. lavapipe in CI).
+/// Draws pictures without a window: thumbnails, and those of the Dolphin thumbnailer.
 pub struct HeadlessRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Renderer,
+    /// Held while a picture is sent.
+    submitting: Arc<Mutex<()>>,
     pub adapter_info: wgpu::AdapterInfo,
 }
 
 impl HeadlessRenderer {
+    /// On a device of its own. Backend selection honours `WGPU_BACKEND` / `WGPU_ADAPTER_NAME`
+    /// (e.g. lavapipe in CI).
     pub fn new() -> Result<HeadlessRenderer, RenderError> {
         pollster::block_on(Self::with(crate::renderer::device_features))
+    }
+
+    /// On the device a window draws on, with the window's `renderer`. For a program that has a
+    /// window on a software renderer: Windows' crashes now and then where two devices draw at
+    /// once. `submitting` is to be held while a window opens or changes its size: wgpu wants the
+    /// device to come to rest for that, and ends the program if something is sent just then.
+    pub fn beside_window(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        adapter_info: wgpu::AdapterInfo,
+        renderer: &Renderer,
+        submitting: Arc<Mutex<()>>,
+    ) -> HeadlessRenderer {
+        let (device, queue, renderer) = (device.clone(), queue.clone(), renderer.clone());
+        HeadlessRenderer { device, queue, renderer, submitting, adapter_info }
     }
 
     /// With a device that has the `features` chosen for its adapter.
@@ -56,7 +76,7 @@ impl HeadlessRenderer {
             .await
             .map_err(|e| RenderError::Device(e.to_string()))?;
         let renderer = Renderer::new(&device, &adapter);
-        Ok(HeadlessRenderer { device, queue, renderer, adapter_info: adapter.get_info() })
+        Ok(HeadlessRenderer { device, queue, renderer, submitting: Arc::default(), adapter_info: adapter.get_info() })
     }
 
     /// The device, its queue and the renderer, for uploading and drawing meshes directly.
@@ -67,7 +87,8 @@ impl HeadlessRenderer {
     /// Renders `mesh` into a `size`×`size` image with straight (non-premultiplied) alpha.
     pub fn render(&self, mesh: &Mesh, size: u32, view: &ViewParams) -> Result<RgbaImage, RenderError> {
         let gpu_mesh = self.renderer.upload(&self.device, &self.queue, mesh).ok_or(RenderError::EmptyMesh)?;
-        self.renderer.render_image(&self.device, &self.queue, &gpu_mesh, view, size, size)
+        let target = self.renderer.create_picture_target(&self.device, size, size, wgpu::TextureUsages::COPY_SRC);
+        self.renderer.read(&self.device, &self.queue, &target, &gpu_mesh, view, &self.submitting)
     }
 }
 
@@ -84,10 +105,11 @@ impl Renderer {
         height: u32,
     ) -> Result<RgbaImage, RenderError> {
         let target = self.create_picture_target(device, width, height, wgpu::TextureUsages::COPY_SRC);
-        self.read(device, queue, &target, mesh, view)
+        self.read(device, queue, &target, mesh, view, &Mutex::new(()))
     }
 
-    /// Draws `mesh` into `target` (made with `COPY_SRC`) and reads the picture back.
+    /// Draws `mesh` into `target` (made with `COPY_SRC`) and reads the picture back; holds
+    /// `submitting` while the drawing is sent.
     fn read(
         &self,
         device: &wgpu::Device,
@@ -95,6 +117,7 @@ impl Renderer {
         target: &crate::RenderTarget,
         mesh: &GpuMesh,
         view: &ViewParams,
+        submitting: &Mutex<()>,
     ) -> Result<RgbaImage, RenderError> {
         // Rows in a texture→buffer copy must be padded to 256 bytes.
         let unpadded = target.width * 4;
@@ -122,13 +145,18 @@ impl Renderer {
             },
             wgpu::Extent3d { width: target.width, height: target.height, depth_or_array_layers: 1 },
         );
-        mesh.submit(queue, encoder);
+        let index = {
+            let _submitting = submitting.lock().unwrap_or_else(|p| p.into_inner());
+            mesh.submit(queue, encoder)
+        };
 
         let (tx, rx) = std::sync::mpsc::channel();
         readback.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = tx.send(result);
         });
-        device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| RenderError::Readback(e.to_string()))?;
+        // Not for what a window has sent since.
+        let sent = wgpu::PollType::Wait { submission_index: Some(index), timeout: None };
+        device.poll(sent).map_err(|e| RenderError::Readback(e.to_string()))?;
         rx.recv()
             .map_err(|e| RenderError::Readback(e.to_string()))?
             .map_err(|e| RenderError::Readback(e.to_string()))?;
@@ -193,7 +221,7 @@ mod tests {
         let covered = |image: &RgbaImage| image.pixels().filter(|p| p[3] == 255).count();
 
         let target = renderer.create_target(device, 128, 128, wgpu::TextureUsages::COPY_SRC);
-        let shown = renderer.read(device, queue, &target, &mesh, &view).unwrap();
+        let shown = renderer.read(device, queue, &target, &mesh, &view, &Mutex::new(())).unwrap();
         assert_eq!(half(&shown), 0, "a view has no half-covered pixels");
         assert!(covered(&shown) > 2000, "the cube is drawn: {}", covered(&shown));
 
@@ -205,8 +233,38 @@ mod tests {
         let renderer = Renderer::with(device, smooth, false);
         assert!(!renderer.software());
         let target = renderer.create_target(device, 128, 128, wgpu::TextureUsages::COPY_SRC);
-        let shown = renderer.read(device, queue, &target, &mesh, &view).unwrap();
+        let shown = renderer.read(device, queue, &target, &mesh, &view, &Mutex::new(())).unwrap();
         assert_eq!(shown, kept);
+    }
+
+    /// Thumbnails drawn on a window's device, while the window draws too, look like those from a
+    /// device of their own.
+    #[test]
+    fn pictures_drawn_beside_a_window_look_the_same() {
+        let _alone = alone();
+        let gpu = match HeadlessRenderer::new() {
+            Ok(gpu) => gpu,
+            Err(e) if std::env::var_os("MESHGROVE_REQUIRE_GPU").is_none() => {
+                eprintln!("skipping GPU test: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let (cube, view) = (Mesh::cube(20.0), ViewParams::default());
+        let usual = gpu.render(&cube, 96, &view).unwrap();
+
+        let window = Renderer::with(&gpu.device, gpu.renderer.smooth(), true);
+        let beside =
+            HeadlessRenderer::beside_window(&gpu.device, &gpu.queue, gpu.adapter_info.clone(), &window, Arc::default());
+        let shown = window.upload(&gpu.device, &gpu.queue, &cube).unwrap();
+        std::thread::scope(|s| {
+            let pictures = s.spawn(|| (0..20).map(|_| beside.render(&cube, 96, &view).unwrap()).collect::<Vec<_>>());
+            while !pictures.is_finished() {
+                let target = window.create_target(&gpu.device, 320, 200, wgpu::TextureUsages::COPY_SRC);
+                window.read(&gpu.device, &gpu.queue, &target, &shown, &view, &Mutex::new(())).unwrap();
+            }
+            assert!(pictures.join().unwrap().iter().all(|picture| *picture == usual));
+        });
     }
 
     /// A mesh whose buffers the program fills itself (a software renderer's) is drawn like

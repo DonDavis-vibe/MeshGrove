@@ -8,6 +8,8 @@ mod renderer;
 mod upload;
 
 pub use headless::{HeadlessRenderer, RenderError};
+#[cfg(windows)]
+pub use own_memory::buffer_from;
 pub use renderer::{
     COLOR_FORMAT, Framing, GpuMesh, PreparedMesh, RenderTarget, Renderer, UNUSED_INSTANCE_FLAGS, ViewParams,
     default_model_color, device_features, graphics_card_device, project_point, upload_mesh, view_ray, without_card,

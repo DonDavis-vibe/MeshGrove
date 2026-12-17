@@ -263,7 +263,14 @@ pub struct Renderer {
     ///
     /// See also [`CallbackTrait`].
     pub callback_resources: CallbackResources,
+
+    /// Meshgrove: makes the buffers for shapes and pictures in the queue's place, where it can.
+    pub buffer_from: Option<BufferFrom>,
 }
+
+/// Meshgrove: makes a buffer for `usage` that holds the bytes and is only read from then on;
+/// `None` if they have to go through the queue as usual (PATCHES.md).
+pub type BufferFrom = fn(&wgpu::Device, &[u8], wgpu::BufferUsages) -> Option<wgpu::Buffer>;
 
 impl Renderer {
     /// Creates a renderer for a egui UI.
@@ -276,6 +283,13 @@ impl Renderer {
         options: RendererOptions,
     ) -> Self {
         profiling::function_scope!();
+
+        // Meshgrove: the software renderer of Windows takes some 100 ns for each pixel it reads
+        // through a sampler, most likely as it learns only then which one (wgpu keeps them in a
+        // table).
+        let info = device.adapter_info();
+        let software = info.device_type == wgpu::DeviceType::Cpu && info.backend == wgpu::Backend::Dx12;
+        let without_sampler = software && !options.predictable_texture_filtering;
 
         let shader = wgpu::ShaderModuleDescriptor {
             label: Some("egui"),
@@ -454,9 +468,12 @@ impl Renderer {
                         }),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
-                    // Meshgrove: the constant in egui.wgsl.
+                    // Meshgrove: the constants in egui.wgsl.
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[("predictable_texture_filtering", f64::from(u8::from(options.predictable_texture_filtering)))],
+                        constants: &[
+                            ("predictable_texture_filtering", f64::from(u8::from(options.predictable_texture_filtering))),
+                            ("without_sampler", f64::from(u8::from(without_sampler))),
+                        ],
                         ..Default::default()
                     }
                 }),
@@ -494,6 +511,7 @@ impl Renderer {
             samplers: HashMap::default(),
             options,
             callback_resources: CallbackResources::default(),
+            buffer_from: None, // Meshgrove: see there.
         }
     }
 
@@ -668,15 +686,21 @@ impl Renderer {
         };
         let data_bytes: &[u8] = bytemuck::cast_slice(data_color32.as_slice());
 
+        let buffer_from = self.buffer_from;
         let queue_write_data_to_texture = |texture, origin| {
             profiling::scope!("write_texture");
+            let to = wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin,
+                aspect: wgpu::TextureAspect::All,
+            };
+            // Meshgrove: see there.
+            if buffer_from.is_some_and(|from| write_picture(device, queue, from, to, data_bytes, size)) {
+                return;
+            }
             queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture,
-                    mip_level: 0,
-                    origin,
-                    aspect: wgpu::TextureAspect::All,
-                },
+                to,
                 data_bytes,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
@@ -1013,6 +1037,15 @@ impl Renderer {
             })
         };
 
+        // Meshgrove: see there.
+        let (vertex_count, index_count) = match self.own_buffers(device, paint_jobs) {
+            Some((vertices, indices)) => {
+                (self.vertex_buffer, self.index_buffer) = (vertices, indices);
+                (0, 0)
+            }
+            None => (vertex_count, index_count),
+        };
+
         if index_count > 0 {
             profiling::scope!("indices", index_count.to_string().as_str());
 
@@ -1131,6 +1164,79 @@ impl Renderer {
 
         user_cmd_bufs
     }
+}
+
+/// Meshgrove: [`Renderer::buffer_from`] at work.
+impl Renderer {
+    /// The vertices and indices of a frame. New ones each time: the last frame may still be drawn
+    /// from its own.
+    fn own_buffers(
+        &self,
+        device: &wgpu::Device,
+        paint_jobs: &[epaint::ClippedPrimitive],
+    ) -> Option<(SlicedBuffer, SlicedBuffer)> {
+        let from = self.buffer_from?;
+        let (mut vertices, mut indices) = (Vec::<u8>::new(), Vec::<u8>::new());
+        let (mut vertex_slices, mut index_slices) = (Vec::new(), Vec::new());
+        let add = |all: &mut Vec<u8>, slices: &mut Vec<_>, bytes: &[u8]| {
+            slices.push(all.len()..all.len() + bytes.len());
+            all.extend_from_slice(bytes);
+        };
+        for epaint::ClippedPrimitive { primitive, .. } in paint_jobs {
+            if let Primitive::Mesh(mesh) = primitive {
+                add(&mut vertices, &mut vertex_slices, bytemuck::cast_slice(&mesh.vertices));
+                add(&mut indices, &mut index_slices, bytemuck::cast_slice(&mesh.indices));
+            }
+        }
+        if vertices.is_empty() || indices.is_empty() {
+            return None;
+        }
+        // Without room for a later frame, which could not be written into it anyway.
+        let buffer = |bytes: &[u8], usage, slices| {
+            Some(SlicedBuffer { buffer: from(device, bytes, usage)?, slices, capacity: 0 })
+        };
+        Some((
+            buffer(&vertices, wgpu::BufferUsages::VERTEX, vertex_slices)?,
+            buffer(&indices, wgpu::BufferUsages::INDEX, index_slices)?,
+        ))
+    }
+}
+
+/// Meshgrove: writes a picture (four bytes per pixel, no gaps between its rows) into a texture,
+/// from a buffer made by `from`. `false`, and nothing is written, if there is none.
+fn write_picture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    from: BufferFrom,
+    to: wgpu::TexelCopyTextureInfo<'_>,
+    pixels: &[u8],
+    size: wgpu::Extent3d,
+) -> bool {
+    if pixels.is_empty() {
+        return false;
+    }
+    // A copy wants the rows aligned.
+    let row = size.width as usize * 4;
+    let aligned = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+    let mut rows = Cow::Borrowed(pixels);
+    if aligned != row {
+        rows = Cow::Owned(vec![0; aligned * size.height as usize]);
+        for (to, from) in rows.to_mut().chunks_mut(aligned).zip(pixels.chunks(row)) {
+            to[..row].copy_from_slice(from);
+        }
+    }
+    let Some(buffer) = from(device, &rows, wgpu::BufferUsages::COPY_SRC) else {
+        return false;
+    };
+    let layout = wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(aligned as u32),
+        rows_per_image: None,
+    };
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_texture(wgpu::TexelCopyBufferInfo { buffer: &buffer, layout }, to, size);
+    queue.submit([encoder.finish()]);
+    true
 }
 
 /// Set in bit 0 of the texture flags if the sampler uses nearest filtering.

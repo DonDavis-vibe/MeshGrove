@@ -137,7 +137,9 @@ pub struct ThumbService {
 }
 
 impl ThumbService {
-    pub fn new(ctx: egui::Context, cache: ThumbCache) -> ThumbService {
+    /// `gpu` draws the pictures; `None` for a graphics device of their own, which a thread makes
+    /// beside the start.
+    pub fn new(ctx: egui::Context, cache: ThumbCache, gpu: Option<HeadlessRenderer>) -> ThumbService {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
             wake: Condvar::new(),
@@ -190,7 +192,7 @@ impl ThumbService {
         }
 
         let (render_tx, render_rx) = unbounded::<RenderRequest>();
-        spawn("thumb-gpu", move || gpu_thread(render_rx));
+        spawn("thumb-gpu", move || gpu_thread(gpu, render_rx));
 
         for i in 0..WORKER_THREADS {
             let (shared, cache, send) = (shared.clone(), cache.clone(), send.clone());
@@ -322,8 +324,8 @@ fn render(mesh: Mesh, render_tx: &Sender<RenderRequest>) -> Result<image::RgbaIm
     reply_rx.recv().map_err(|_| "renderer stopped".to_owned())?
 }
 
-fn gpu_thread(requests: Receiver<RenderRequest>) {
-    let gpu = HeadlessRenderer::new().map_err(|e| e.to_string());
+fn gpu_thread(gpu: Option<HeadlessRenderer>, requests: Receiver<RenderRequest>) {
+    let gpu = gpu.map_or_else(HeadlessRenderer::new, Ok).map_err(|e| e.to_string());
     match &gpu {
         Ok(gpu) => log::info!("thumbnail GPU: {} ({:?})", gpu.adapter_info.name, gpu.adapter_info.backend),
         Err(e) => log::error!("no GPU for thumbnails: {e}"),

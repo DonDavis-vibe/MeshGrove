@@ -127,6 +127,11 @@ pub struct RenderState {
 
     /// Egui renderer responsible for drawing the UI.
     pub renderer: Arc<RwLock<Renderer>>,
+
+    /// Meshgrove: held while a window's surface is configured. A thread other than the windows'
+    /// that submits to `queue` has to hold it while it does: wgpu wants the queue to come to rest
+    /// for that, and fails if something is submitted just then (PATCHES.md).
+    pub submitting: Arc<std::sync::Mutex<()>>,
 }
 
 async fn request_adapter(
@@ -284,6 +289,7 @@ impl RenderState {
             queue,
             target_format,
             renderer: Arc::new(RwLock::new(renderer)),
+            submitting: Arc::default(), // Meshgrove: see there.
         })
     }
 }
