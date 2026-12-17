@@ -12,7 +12,7 @@ use meshgrove_core::listing;
 use meshgrove_core::printer::{self, Printer};
 use meshgrove_core::{Kind, programs};
 
-use meshgrove_render::{BlockSender, Renderer};
+use meshgrove_render::{BlockSender, HeadlessRenderer, Renderer};
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
@@ -420,8 +420,22 @@ pub fn renderer(rs: &egui_wgpu::RenderState) -> Renderer {
         _ => Renderer::for_window(&rs.device, &rs.adapter),
     };
     SOFTWARE.store(renderer.software(), Ordering::Relaxed);
+    #[cfg(windows)]
+    if renderer.software() {
+        rs.renderer.write().buffer_from = Some(meshgrove_render::buffer_from);
+    }
     mark("renderer");
     renderer
+}
+
+/// What draws the thumbnails beside the window. A graphics card does on a device of their own
+/// (`None`), where they hold up nothing of the window. Windows' software renderer does on the
+/// window's: it crashes now and then where two devices draw at once.
+pub fn thumbnail_gpu(rs: &egui_wgpu::RenderState, renderer: &Renderer) -> Option<HeadlessRenderer> {
+    (cfg!(windows) && renderer.software()).then(|| {
+        let submitting = rs.submitting.clone();
+        HeadlessRenderer::beside_window(&rs.device, &rs.queue, rs.adapter.get_info(), renderer, submitting)
+    })
 }
 
 /// Whether the processor draws the 3D views instead of a graphics card (the settings say so).

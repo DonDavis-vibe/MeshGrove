@@ -195,6 +195,8 @@ pub struct RenderTarget {
     bind_group: wgpu::BindGroup,
 }
 
+/// A clone shares the pipelines.
+#[derive(Clone)]
 pub struct Renderer {
     /// For pictures that are kept: with smoothed edges where the adapter can.
     pictures: Arc<Pipelines>,

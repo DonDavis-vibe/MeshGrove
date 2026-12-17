@@ -21,4 +21,4 @@ go with them are in `assets/` (`assets/README.md`).
 
 Sync with upstream: `scripts/sync-solidcraft.sh` (`status`, `patches`, `upstream`, `merge`).
 
-`egui-wgpu/` is not part of the kit: egui's own renderer with one change (`PATCHES.md`).
+`egui-wgpu/` is not part of the kit: egui's own renderer with a few changes (`PATCHES.md`).

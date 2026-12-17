@@ -45,5 +45,8 @@ put in its place by `[patch.crates-io]` in the root `Cargo.toml`. Changed lines 
 | File | Change | Why |
 |---|---|---|
 | `src/egui.wgsl`, `src/renderer.rs` | `predictable_texture_filtering` is a constant of the pipeline (`override`), not a value the shader reads for every pixel | The way of filtering it switches on is made for tests that compare pictures and is off in every window. Windows' shader compiler translated it all the same, at every start: 65 ms, and 4 ms without it. A software renderer may also work it out for every pixel |
+| `src/lib.rs`, `src/winit.rs` | `RenderState::submitting`, a lock held while a window's surface is configured | Thumbnails are drawn on the windows' device where there is no graphics card, from a thread of their own. wgpu ends the program if that submits something while a window opens or changes its size |
+| `src/egui.wgsl`, `src/renderer.rs` | `without_sampler`: on Windows' software renderer (DirectX) textures are read texel by texel, with the result of a linear sampler that clamps to the edge; nothing in Meshgrove asks for another one | That renderer takes some 100 ns for each pixel it reads through a sampler: 127 ms for a window of 1280 × 800, and 15 ms without. Most likely because wgpu keeps samplers in a table, so that it learns only while it draws which one it is to use |
+| `src/renderer.rs` | `Renderer::buffer_from`, which may make the buffers for shapes and pictures in the queue's place | That renderer takes 18 ms for each thumbnail that comes through the queue and 0.4 ms from memory Meshgrove makes itself (`meshgrove_render::buffer_from`) |
 
-With a new egui: take the new crate, make the same change, or drop the copy once upstream has it.
+With a new egui: take the new crate, make the same changes, or drop the copy once upstream has it.

@@ -147,6 +147,8 @@ impl Painter {
             surf_config.desired_maximum_frame_latency = desired_maximum_frame_latency;
         }
 
+        // Meshgrove: see there.
+        let _submitting = render_state.submitting.lock().unwrap_or_else(|p| p.into_inner());
         surface_state
             .surface
             .configure(&render_state.device, &surf_config);

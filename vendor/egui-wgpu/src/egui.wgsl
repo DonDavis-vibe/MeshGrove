@@ -21,6 +21,9 @@ struct Locals {
 // Meshgrove: a constant of the pipeline, where upstream reads it from `r_locals` (PATCHES.md).
 override predictable_texture_filtering: bool = false;
 
+// Meshgrove: reads textures without a sampler, for Windows' software renderer (PATCHES.md).
+override without_sampler: bool = false;
+
 
 // -----------------------------------------------
 // Adapted from
@@ -136,7 +139,23 @@ fn wrap_texel_coord(coord: vec2<i32>, texture_size: vec2<i32>) -> vec2<i32> {
 }
 
 
+// Meshgrove: what a linear sampler that clamps to the edge gives, from single texels.
+fn sample_without_sampler(tex_coord: vec2<f32>) -> vec4<f32> {
+    let last = vec2<i32>(textureDimensions(r_tex_color, 0)) - 1;
+    let pixel_coord = tex_coord * vec2<f32>(last + 1) - 0.5;
+    let pixel_floor = floor(pixel_coord);
+    let pixel_fract = pixel_coord - pixel_floor;
+    let a = clamp(vec2<i32>(pixel_floor), vec2<i32>(0, 0), last);
+    let b = clamp(vec2<i32>(pixel_floor) + 1, vec2<i32>(0, 0), last);
+    let top = mix(textureLoad(r_tex_color, a, 0), textureLoad(r_tex_color, vec2<i32>(b.x, a.y), 0), pixel_fract.x);
+    let bottom = mix(textureLoad(r_tex_color, vec2<i32>(a.x, b.y), 0), textureLoad(r_tex_color, b, 0), pixel_fract.x);
+    return mix(top, bottom, pixel_fract.y);
+}
+
 fn sample_texture(in: VertexOutput) -> vec4<f32> {
+    if without_sampler { // Meshgrove: see there.
+        return sample_without_sampler(in.tex_coord);
+    }
     if !predictable_texture_filtering { // Meshgrove: see there.
         // Hardware filtering: fast, but varies across GPUs and drivers.
         return textureSample(r_tex_color, r_tex_sampler, in.tex_coord);

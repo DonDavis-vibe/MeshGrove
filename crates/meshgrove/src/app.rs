@@ -313,6 +313,8 @@ impl App {
         let cache = ThumbCache::new(ThumbCache::default_location().context("no cache directory")?);
         let db_path = Library::default_location().context("no data directory")?;
         let library = LibraryService::start(db_path.clone(), config.library_roots.clone(), cc.egui_ctx.clone());
+        let renderer = startup::renderer(rs);
+        let thumbs = ThumbService::new(cc.egui_ctx.clone(), cache, startup::thumbnail_gpu(rs, &renderer));
         library.configure(config.clone());
         let (start_dir, select) = match start {
             // A file opens its folder with the file selected; an archive opens like a folder.
@@ -337,12 +339,12 @@ impl App {
             view: View::Folder,
             sidebar: Sidebar::new(),
             gallery: Gallery::with_printers(printers.clone()),
-            thumbs: ThumbService::new(cc.egui_ctx.clone(), cache),
+            thumbs,
             library,
             db_path,
             index: None,
             index_missing: false,
-            renderer: startup::renderer(rs),
+            renderer,
             viewer: ModelViewer::new(),
             text: TextPreview::default(),
             model_windows: Vec::new(),

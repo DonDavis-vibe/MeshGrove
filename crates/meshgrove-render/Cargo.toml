@@ -27,3 +27,5 @@ windows = { version = "0.62", default-features = false, features = ["Win32_Graph
 [dev-dependencies]
 env_logger.workspace = true
 anyhow.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true

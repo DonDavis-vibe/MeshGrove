@@ -3468,6 +3468,8 @@ version = "0.16.0"
 dependencies = [
  "anyhow",
  "bytemuck",
+ "egui",
+ "egui-wgpu",
  "env_logger",
  "glam",
  "image",
