@@ -143,21 +143,59 @@ enum Output {
     Failed(String),
 }
 
-/// A new mesh in mesh view `id` (a new preview of the model, under a new `key`) is looked at as
-/// the mesh that view showed before: the camera stays where the user left it. Waits until the
-/// new mesh is in its viewer (which sets its own camera when it arrives).
-pub fn follow_look(meshes: &mut HashMap<String, PanelMesh>, shown: &mut HashMap<String, String>, id: &str, key: &str) {
-    if shown.get(id).is_some_and(|before| before == key) {
-        return;
+/// Which mesh each mesh view of a panel (by its id) showed last.
+#[derive(Default)]
+pub struct ShownMeshes(HashMap<String, ShownMesh>);
+
+struct ShownMesh {
+    key: String,
+    /// It is what the view shows, so it may stand in for the next one: not once the panel
+    /// showed something else in between (nothing, or an error).
+    current: bool,
+}
+
+impl ShownMeshes {
+    /// The mesh of `meshes` that mesh view `id` draws when the plugin's view asks for `key`;
+    /// `None` while there is none to show. A view comes before its meshes: until a new one (a
+    /// new preview of the model, under a new key) is there, the one shown before stays in the
+    /// picture. The new one is looked at as that one: the camera stays where the user left it.
+    pub fn drawn<'a>(&'a mut self, meshes: &mut HashMap<String, PanelMesh>, id: &str, key: &'a str) -> Option<&'a str> {
+        let Some(asked) = meshes.get(key) else {
+            return self.0.get(id).filter(|s| s.current).map(|s| s.key.as_str());
+        };
+        if !asked.viewer.has_mesh() {
+            // The plugin has no triangles for it: the view is empty, and stays so until the
+            // next mesh is there.
+            if let Some(s) = self.0.get_mut(id) {
+                s.current = false;
+            }
+            return Some(key);
+        }
+        match self.0.get_mut(id) {
+            Some(s) if s.key == key => s.current = true,
+            before => {
+                let look = before.and_then(|s| meshes.get(&s.key)).map(|m| m.viewer.look());
+                if let (Some(look), Some(m)) = (look, meshes.get_mut(key)) {
+                    m.viewer.set_look(look);
+                }
+                self.0.insert(id.to_owned(), ShownMesh { key: key.to_owned(), current: true });
+            }
+        }
+        Some(key)
     }
-    if !meshes.get(key).is_some_and(|m| m.viewer.has_mesh()) {
-        return;
+
+    /// The plugin's new view: a mesh view it does not have shows nothing any more.
+    fn new_view(&mut self, view: &View) {
+        let nodes = view.root.walk();
+        for (shown, s) in &mut self.0 {
+            s.current &= nodes.iter().any(|n| matches!(n, Node::MeshView { id, .. } if id == shown));
+        }
     }
-    let look = shown.get(id).and_then(|before| meshes.get(before)).map(|m| m.viewer.look());
-    if let (Some(look), Some(m)) = (look, meshes.get_mut(key)) {
-        m.viewer.set_look(look);
+
+    /// The panel shows an error instead of its view.
+    fn failed(&mut self) {
+        self.0.values_mut().for_each(|s| s.current = false);
     }
-    shown.insert(id.to_owned(), key.to_owned());
 }
 
 /// A 3D view of a panel: the viewer and the mesh it shows, swapped in when it arrives.
@@ -269,9 +307,9 @@ pub struct OpenPanel {
     pub error: Option<String>,
     pub ui: PanelUiState,
     pub meshes: HashMap<String, PanelMesh>,
-    /// For each mesh view (by its id) the mesh it showed last: a new mesh in the same view
-    /// (a new preview) takes over its camera.
-    pub shown_meshes: HashMap<String, String>,
+    /// The mesh each mesh view showed last: it stays until a new one in the same view (a new
+    /// preview) is there, which takes over its camera.
+    pub shown_meshes: ShownMeshes,
     /// The pictures of meshes, by key: rendered once for each version of the mesh and size.
     pub pictures: HashMap<String, MeshPictureTarget>,
     pub jobs: Vec<RunningJob>,
@@ -566,7 +604,7 @@ impl PluginHost {
             error: None,
             ui: PanelUiState::default(),
             meshes: HashMap::new(),
-            shown_meshes: HashMap::new(),
+            shown_meshes: ShownMeshes::default(),
             pictures: HashMap::new(),
             jobs: Vec::new(),
             job_events: unbounded(),
@@ -706,6 +744,7 @@ impl PluginHost {
                     Output::Opened { out, tmp } => p.folders = Some((out, tmp)),
                     Output::View(view) => {
                         p.ui.new_view();
+                        p.shown_meshes.new_view(&view);
                         p.view = Some(*view);
                         p.busy = false;
                         p.error = None;
@@ -728,6 +767,7 @@ impl PluginHost {
                         }
                     }
                     Output::Failed(e) => {
+                        p.shown_meshes.failed();
                         p.error = Some(e);
                         p.busy = false;
                     }
@@ -1491,15 +1531,16 @@ mod tests {
         worker.join().unwrap();
     }
 
-    /// A new preview of the model in the same mesh view keeps the camera where the user left
-    /// it (marking a surface makes a new preview each time).
+    /// A new preview of the model in the same mesh view (marking a surface makes one each time)
+    /// takes the place of the one before without an empty view in between, and keeps the camera
+    /// where the user left it.
     #[test]
-    fn a_new_preview_keeps_the_camera() {
+    fn a_new_preview_takes_over_from_the_one_before() {
         // On a thread of its own, the meshes going before the device they live on.
-        std::thread::spawn(keeps_the_camera).join().unwrap();
+        std::thread::spawn(takes_over).join().unwrap();
     }
 
-    fn keeps_the_camera() {
+    fn takes_over() {
         let gpu = match meshgrove_render::HeadlessRenderer::new() {
             Ok(gpu) => gpu,
             Err(e) if std::env::var_os("MESHGROVE_REQUIRE_GPU").is_none() => return eprintln!("skipped: {e}"),
@@ -1513,7 +1554,7 @@ mod tests {
             MeshData { positions, indices }
         };
         let mut meshes: HashMap<String, PanelMesh> = HashMap::new();
-        let mut shown: HashMap<String, String> = HashMap::new();
+        let mut shown = ShownMeshes::default();
         let worker_gpu = Gpu { device: device.clone(), queue: queue.clone() };
         let arrive = |meshes: &mut HashMap<String, PanelMesh>, key: &str| {
             let m = meshes.entry(key.to_owned()).or_insert_with(PanelMesh::new);
@@ -1521,7 +1562,7 @@ mod tests {
             m.show_arrived(key, device, queue);
         };
         arrive(&mut meshes, "p1");
-        follow_look(&mut meshes, &mut shown, "view", "p1");
+        assert_eq!(shown.drawn(&mut meshes, "view", "p1"), Some("p1"));
         // The user turns the model and switches the wireframe on.
         let m = meshes.get_mut("p1").unwrap();
         let (mut turned, _) = m.viewer.look();
@@ -1529,20 +1570,40 @@ mod tests {
         turned.zoom *= 2.0;
         m.viewer.set_look((turned, true));
         // A click marks a surface: the plugin shows a new preview, under a new key.
-        meshes.insert("p2".into(), PanelMesh::new());
-        follow_look(&mut meshes, &mut shown, "view", "p2");
-        assert_eq!(shown["view"], "p1", "waits until the new mesh is there");
+        assert_eq!(shown.drawn(&mut meshes, "view", "p2"), Some("p1"), "stays until the new mesh is there");
         arrive(&mut meshes, "p2");
-        follow_look(&mut meshes, &mut shown, "view", "p2");
+        assert_eq!(shown.drawn(&mut meshes, "view", "p2"), Some("p2"));
         assert_eq!(meshes["p2"].viewer.look(), (turned, true), "looked at as before");
-        assert_eq!(shown["view"], "p2");
         // Once taken over, the new view is the user's: turning it is not undone.
         let m = meshes.get_mut("p2").unwrap();
         let (mut again, _) = m.viewer.look();
         again.elevation_deg += 10.0;
         m.viewer.set_look((again, true));
-        follow_look(&mut meshes, &mut shown, "view", "p2");
+        assert_eq!(shown.drawn(&mut meshes, "view", "p2"), Some("p2"));
         assert_eq!(meshes["p2"].viewer.look().0, again);
+        // A mesh the plugin has no triangles for: the view is empty, and the old preview does
+        // not come back while the next one is on its way.
+        let empty = |meshes: &mut HashMap<String, PanelMesh>, key: &str| {
+            let m = meshes.entry(key.to_owned()).or_insert_with(PanelMesh::new);
+            m.arrived = Some(None);
+            m.show_arrived(key, device, queue);
+        };
+        empty(&mut meshes, "none");
+        assert_eq!(shown.drawn(&mut meshes, "view", "none"), Some("none"));
+        assert!(!meshes["none"].viewer.has_mesh());
+        assert_eq!(shown.drawn(&mut meshes, "view", "p3"), None, "nothing to show yet");
+        arrive(&mut meshes, "p3");
+        assert_eq!(shown.drawn(&mut meshes, "view", "p3"), Some("p3"));
+        assert_eq!(meshes["p3"].viewer.look().0, again, "the camera is kept all the same");
+        // Nor after a view of the plugin without this 3D view, or after an error.
+        let view = |root: serde_json::Value| serde_json::from_value(serde_json::json!({"v": 1, "root": root})).unwrap();
+        shown.new_view(&view(serde_json::json!({"type": "mesh_view", "id": "view", "key": "p4", "revision": 4})));
+        assert_eq!(shown.drawn(&mut meshes, "view", "p4"), Some("p3"), "the view is still there");
+        shown.new_view(&view(serde_json::json!({"type": "progress"})));
+        assert_eq!(shown.drawn(&mut meshes, "view", "p4"), None, "another model, say");
+        assert_eq!(shown.drawn(&mut meshes, "view", "p3"), Some("p3"));
+        shown.failed();
+        assert_eq!(shown.drawn(&mut meshes, "view", "p4"), None);
         drop(meshes);
         drop(gpu);
     }
