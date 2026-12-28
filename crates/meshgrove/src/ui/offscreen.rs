@@ -1,11 +1,25 @@
 //! A render target that egui can show as an image: the mesh is drawn with our own MSAA and
 //! depth buffers (independent of egui's pass) into a texture registered with egui.
 
+use std::sync::{Arc, Weak};
+
+use egui::mutex::RwLock;
 use meshgrove_render::{GpuMesh, RenderTarget, Renderer, ViewParams};
 
 #[derive(Default)]
 pub struct OffscreenView {
     target: Option<(RenderTarget, egui::TextureId)>,
+    /// Where the texture is registered: egui keeps it (and its memory) until it is told that
+    /// the view is gone.
+    registered: Weak<RwLock<egui_wgpu::Renderer>>,
+}
+
+impl Drop for OffscreenView {
+    fn drop(&mut self) {
+        if let (Some((_, id)), Some(renderer)) = (&self.target, self.registered.upgrade()) {
+            renderer.write().free_texture(id);
+        }
+    }
 }
 
 impl OffscreenView {
@@ -30,6 +44,7 @@ impl OffscreenView {
             None => egui_renderer.register_native_texture(&rs.device, &target.color_view, wgpu::FilterMode::Linear),
         };
         self.target = Some((target, id));
+        self.registered = Arc::downgrade(&rs.renderer);
         true
     }
 
@@ -70,4 +85,28 @@ impl OffscreenView {
 pub fn pixel_size(ctx: &egui::Context, rect: egui::Rect) -> (u32, u32) {
     let ppp = ctx.pixels_per_point();
     ((rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A view that is gone gives its picture back: egui keeps what is registered with it.
+    #[test]
+    fn a_view_that_is_gone_frees_its_texture() {
+        let gpu = match meshgrove_render::HeadlessRenderer::new() {
+            Ok(gpu) => gpu,
+            Err(e) if std::env::var_os("MESHGROVE_REQUIRE_GPU").is_none() => return eprintln!("skipped: {e}"),
+            Err(e) => panic!("{e}"),
+        };
+        let (device, _, renderer) = gpu.parts();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let egui_renderer = Arc::new(RwLock::new(egui_wgpu::Renderer::new(device, format, Default::default())));
+        let target = renderer.create_target(device, 32, 32, wgpu::TextureUsages::TEXTURE_BINDING);
+        let id = egui_renderer.write().register_native_texture(device, &target.color_view, wgpu::FilterMode::Linear);
+        let view = OffscreenView { target: Some((target, id)), registered: Arc::downgrade(&egui_renderer) };
+        assert!(egui_renderer.read().texture(&id).is_some());
+        drop(view);
+        assert!(egui_renderer.read().texture(&id).is_none());
+    }
 }

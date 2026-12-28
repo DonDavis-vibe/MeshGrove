@@ -2,7 +2,7 @@
 //! a moment), their open panels — each driven by a worker thread of its own, so the window never
 //! waits for a plugin —, the jobs the panels start, and what is installed, for the settings.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -196,6 +196,37 @@ impl ShownMeshes {
     fn failed(&mut self) {
         self.0.values_mut().for_each(|s| s.current = false);
     }
+
+    /// Whether a mesh view showed the mesh `key` last: it may stand in for the next one, which
+    /// takes over its camera.
+    fn has(&self, key: &str) -> bool {
+        self.0.values().any(|s| s.key == key)
+    }
+}
+
+/// The meshes of a panel that are kept, by their keys: those of its view, and those of the last
+/// view that had others, so one step back (undo, the model without its texture, the page with
+/// the parts' pictures) is there at once. The rest is let go of: a plugin may name every preview
+/// anew. A panel's worker and the window follow the same views in the same order with one of
+/// these each, so the worker never counts on a mesh the window no longer has.
+#[derive(Default)]
+struct Kept {
+    now: HashSet<String>,
+    before: HashSet<String>,
+}
+
+impl Kept {
+    /// A new view, which shows the meshes `wanted`.
+    fn new_view(&mut self, wanted: &[Wanted]) {
+        let keys: HashSet<String> = wanted.iter().map(|(key, ..)| key.clone()).collect();
+        if keys != self.now {
+            self.before = std::mem::replace(&mut self.now, keys);
+        }
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.now.contains(key) || self.before.contains(key)
+    }
 }
 
 /// A 3D view of a panel: the viewer and the mesh it shows, swapped in when it arrives.
@@ -310,6 +341,7 @@ pub struct OpenPanel {
     /// The mesh each mesh view showed last: it stays until a new one in the same view (a new
     /// preview) is there, which takes over its camera.
     pub shown_meshes: ShownMeshes,
+    kept: Kept,
     /// The pictures of meshes, by key: rendered once for each version of the mesh and size.
     pub pictures: HashMap<String, MeshPictureTarget>,
     pub jobs: Vec<RunningJob>,
@@ -320,6 +352,17 @@ pub struct OpenPanel {
 }
 
 impl OpenPanel {
+    /// The plugin's new view: its values count, and the meshes no longer needed go.
+    fn new_view(&mut self, view: View) {
+        self.ui.new_view();
+        self.shown_meshes.new_view(&view);
+        self.kept.new_view(&wanted_meshes(&view));
+        self.meshes.retain(|key, _| self.kept.has(key) || self.shown_meshes.has(key));
+        self.view = Some(view);
+        self.busy = false;
+        self.error = None;
+    }
+
     pub fn send(&mut self, event: Event) {
         self.busy = true;
         let _ = self.inputs.send(Input::Event(event));
@@ -605,6 +648,7 @@ impl PluginHost {
             ui: PanelUiState::default(),
             meshes: HashMap::new(),
             shown_meshes: ShownMeshes::default(),
+            kept: Kept::default(),
             pictures: HashMap::new(),
             jobs: Vec::new(),
             job_events: unbounded(),
@@ -742,13 +786,7 @@ impl PluginHost {
             while let Ok(output) = p.outputs.try_recv() {
                 match output {
                     Output::Opened { out, tmp } => p.folders = Some((out, tmp)),
-                    Output::View(view) => {
-                        p.ui.new_view();
-                        p.shown_meshes.new_view(&view);
-                        p.view = Some(*view);
-                        p.busy = false;
-                        p.error = None;
-                    }
+                    Output::View(view) => p.new_view(*view),
                     Output::Effects(effects) => actions.extend(effects.into_iter().map(|effect| PanelAction::Effect {
                         plugin: p.plugin.clone(),
                         panel: p.panel.clone(),
@@ -956,6 +994,18 @@ struct Shown {
     revisions: HashMap<String, u64>,
     prepared: HashMap<String, Arc<PreparedMesh>>,
     overlays: HashMap<String, (String, u64, Vec<String>)>,
+    kept: Kept,
+}
+
+impl Shown {
+    /// A new view, which shows the meshes `wanted`: those the window lets go of now are asked
+    /// for anew when they come back.
+    fn new_view(&mut self, wanted: &[Wanted]) {
+        self.kept.new_view(wanted);
+        self.revisions.retain(|key, _| self.kept.has(key));
+        self.prepared.retain(|key, _| self.kept.has(key));
+        self.overlays.retain(|key, _| self.kept.has(key));
+    }
 }
 
 /// A mesh a panel shows: its key, its revision and the overlay over it (key, revision, palette).
@@ -1014,6 +1064,7 @@ fn work(
             Err(e) => return send(Output::Failed(e.to_string())),
         };
         let views = wanted_meshes(&view);
+        shown.new_view(&views);
         send(Output::View(Box::new(view)));
         for (key, revision, overlay) in views {
             let changed = shown.revisions.get(&key) != Some(&revision);
@@ -1606,6 +1657,89 @@ mod tests {
         assert_eq!(shown.drawn(&mut meshes, "view", "p4"), None);
         drop(meshes);
         drop(gpu);
+    }
+
+    /// A plugin that names every preview anew (Texgrove) does not pile them up: only the last
+    /// one before stays, for one step back. The worker never counts on a mesh the window let go of.
+    #[test]
+    fn old_previews_are_let_go_of() {
+        let (sender, outputs) = unbounded();
+        let mut host = PluginHost::new(egui::Context::default());
+        host.panels.push(OpenPanel {
+            plugin: "texgrove".into(),
+            panel: "texture".into(),
+            title: String::new(),
+            inputs: unbounded().0,
+            outputs,
+            folders: None,
+            opened: Opened::default(),
+            targets: Targets::default(),
+            view: None,
+            error: None,
+            ui: PanelUiState::default(),
+            meshes: HashMap::new(),
+            shown_meshes: ShownMeshes::default(),
+            kept: Kept::default(),
+            pictures: HashMap::new(),
+            jobs: Vec::new(),
+            job_events: unbounded(),
+            busy: false,
+            render_at: None,
+        });
+        let mut worker = Shown::default();
+        // A view with a 3D view of the first mesh and pictures of the others, as the worker
+        // sends it: which meshes it had to ask the plugin for, and those the window then has.
+        let mut show = |host: &mut PluginHost, keys: &[&str]| -> (Vec<String>, Vec<String>) {
+            let nodes: Vec<serde_json::Value> = keys
+                .iter()
+                .enumerate()
+                .map(|(i, key)| match i {
+                    0 => serde_json::json!({"type": "mesh_view", "id": "view", "key": key, "revision": 1}),
+                    _ => serde_json::json!({"type": "mesh_picture", "key": key, "revision": 1}),
+                })
+                .collect();
+            let json = serde_json::json!({"v": 1, "root": {"type": "column", "children": nodes}});
+            let view: View = serde_json::from_value(json).unwrap();
+            let wanted = wanted_meshes(&view);
+            worker.new_view(&wanted);
+            sender.send(Output::View(Box::new(view))).unwrap();
+            let mut asked = Vec::new();
+            for (key, revision, _) in wanted {
+                if worker.revisions.insert(key.clone(), revision) != Some(revision) {
+                    sender.send(Output::Mesh { key: key.clone(), mesh: None }).unwrap();
+                    asked.push(key);
+                }
+            }
+            host.poll();
+            let mut there: Vec<String> = host.panels[0].meshes.keys().cloned().collect();
+            there.sort();
+            assert!(worker.revisions.keys().all(|key| there.contains(key)), "{there:?}");
+            (asked, there)
+        };
+        let none: [&str; 0] = [];
+        show(&mut host, &["t1"]);
+        for i in 2..10 {
+            let (before, now) = (format!("t{}", i - 1), format!("t{i}"));
+            assert_eq!(show(&mut host, &[&now]).1, [before.clone(), now.clone()]);
+            // The same preview in another view (a slider moved, a job reports): nothing changes.
+            assert_eq!(show(&mut host, &[&now]), (vec![], vec![before, now]));
+        }
+        assert_eq!(show(&mut host, &["t8"]).0, none, "undo: there at once");
+        assert_eq!(show(&mut host, &["t9"]).0, none, "and redo");
+        assert_eq!(show(&mut host, &["t1"]).0, ["t1"], "one from long ago is asked for anew");
+        // To another page and back: the parts' pictures are still there.
+        assert_eq!(show(&mut host, &["box", "part:0", "part:1"]).0, ["box", "part:0", "part:1"]);
+        show(&mut host, &["box"]);
+        show(&mut host, &["box"]);
+        assert_eq!(show(&mut host, &["box", "part:0", "part:1"]).0, none);
+        // While the panel's tab is hidden nothing is drawn: the mesh shown last stays for its
+        // camera, however many previews come meanwhile.
+        let last = ShownMesh { key: "box".into(), current: true };
+        host.panels[0].shown_meshes.0.insert("view".into(), last);
+        for key in ["h1", "h2", "h3"] {
+            show(&mut host, &[key]);
+        }
+        assert_eq!(show(&mut host, &["h3"]).1, ["box", "h2", "h3"]);
     }
 
     /// A preview of two million triangles: prepared and uploaded on the worker, so showing it
