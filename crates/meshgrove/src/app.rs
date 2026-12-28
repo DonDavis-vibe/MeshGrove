@@ -4045,6 +4045,49 @@ fn system_ui_font() -> Option<PathBuf> {
     None
 }
 
+/// Thumbnails per second over the last few seconds, for the status bar.
+#[derive(Default)]
+struct RateMeter {
+    samples: VecDeque<(Instant, usize)>,
+}
+
+impl RateMeter {
+    fn sample(&mut self, done: usize) -> f32 {
+        let now = Instant::now();
+        if self.samples.back().is_some_and(|&(_, d)| done < d) {
+            self.samples.clear(); // new folder, counter restarted
+        }
+        if self.samples.back().is_none_or(|&(t, _)| now - t > Duration::from_millis(250)) {
+            self.samples.push_back((now, done));
+        }
+        while self.samples.len() > 2 && now - self.samples[0].0 > Duration::from_secs(3) {
+            self.samples.pop_front();
+        }
+        match (self.samples.front(), self.samples.back()) {
+            (Some(&(t0, d0)), Some(&(t1, d1))) if t1 > t0 => (d1 - d0) as f32 / (t1 - t0).as_secs_f32(),
+            _ => 0.0,
+        }
+    }
+}
+
+/// The ZIPs in the folder of the first of `paths` that are not among them: (path, name), by name.
+fn zips_beside(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let Some(dir) = paths.first().and_then(|p| p.parent()) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut zips: Vec<(PathBuf, String)> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| archives::is_zip(p) && p.is_file() && !paths.contains(p))
+        .map(|p| {
+            let name = listing::file_name(&p);
+            (p, name)
+        })
+        .collect();
+    zips.sort_by_key(|z| z.1.to_lowercase());
+    zips.truncate(20);
+    zips
+}
+
 #[cfg(test)]
 mod font_tests {
     /// The signs the interface draws (locale texts and string literals of the sources) are all
@@ -4093,47 +4136,4 @@ mod font_tests {
         let found: Vec<String> = missing.iter().map(|(c, p)| format!("{c} (U+{:04X}) in {p}", *c as u32)).collect();
         assert!(found.is_empty(), "signs no bundled font has:\n{}", found.join("\n"));
     }
-}
-
-/// Thumbnails per second over the last few seconds, for the status bar.
-#[derive(Default)]
-struct RateMeter {
-    samples: VecDeque<(Instant, usize)>,
-}
-
-impl RateMeter {
-    fn sample(&mut self, done: usize) -> f32 {
-        let now = Instant::now();
-        if self.samples.back().is_some_and(|&(_, d)| done < d) {
-            self.samples.clear(); // new folder, counter restarted
-        }
-        if self.samples.back().is_none_or(|&(t, _)| now - t > Duration::from_millis(250)) {
-            self.samples.push_back((now, done));
-        }
-        while self.samples.len() > 2 && now - self.samples[0].0 > Duration::from_secs(3) {
-            self.samples.pop_front();
-        }
-        match (self.samples.front(), self.samples.back()) {
-            (Some(&(t0, d0)), Some(&(t1, d1))) if t1 > t0 => (d1 - d0) as f32 / (t1 - t0).as_secs_f32(),
-            _ => 0.0,
-        }
-    }
-}
-
-/// The ZIPs in the folder of the first of `paths` that are not among them: (path, name), by name.
-fn zips_beside(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
-    let Some(dir) = paths.first().and_then(|p| p.parent()) else { return Vec::new() };
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut zips: Vec<(PathBuf, String)> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| archives::is_zip(p) && p.is_file() && !paths.contains(p))
-        .map(|p| {
-            let name = listing::file_name(&p);
-            (p, name)
-        })
-        .collect();
-    zips.sort_by_key(|z| z.1.to_lowercase());
-    zips.truncate(20);
-    zips
 }
