@@ -701,8 +701,9 @@ pub fn facts(
         // Toolpaths are drawn from no triangles.
         let triangles =
             info.map(|i| i.triangles).or_else(|| meta.and_then(|m| m.triangles)).filter(|_| entry.kind != Kind::Gcode);
-        // The model window has no thumbnail: there the loaded G-code tells.
-        let gcode = meta.and_then(|m| m.gcode.as_deref()).or_else(|| info.and_then(|i| i.gcode.as_deref()));
+        // The model window has no thumbnail: there the loaded G-code (of the shown plate) tells.
+        let project = meta.and_then(|m| m.gcode.as_deref());
+        let gcode = project.or_else(|| info.and_then(|i| i.gcode.as_deref()));
         if let Some(size) = size {
             fact(ui, &t!("details.dimensions"), &i18n::dimensions(size));
             // G-code is placed already; whether it suits the printer is told by its printer row.
@@ -765,8 +766,11 @@ pub fn facts(
         // The viewer's plate knows the materials; the thumbnail only the colours of the first
         // plate, G-code the materials of its extruders as well.
         let material = |i: usize| gcode.and_then(|g| g.materials.get(i)).map(String::as_str);
+        // The facts of a sliced project with several plates are those of all plates: so are its
+        // filaments then.
+        let all_plates = project.is_some() && info.is_some_and(|i| i.plate_count > 1);
         let filaments: Vec<(Option<u32>, [u8; 3], Option<&str>)> = match info {
-            Some(info) if !info.filaments.is_empty() => {
+            Some(info) if !info.filaments.is_empty() && !all_plates => {
                 info.filaments.iter().map(|f| (Some(f.slot), f.color, f.material.as_deref())).collect()
             }
             _ => meta

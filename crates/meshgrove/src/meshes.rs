@@ -447,10 +447,10 @@ fn read_toolpaths(path: &Path, plate: Option<usize>) -> Read {
     let (gcode, mut info) = if gcode_3mf::is_package(&bytes) {
         let plate = gcode_3mf::read_plate(&bytes, plate).map_err(|e| e.to_string())?;
         let meta = threemf::metadata(&bytes).unwrap_or_default();
+        // The program that wrote the project is the slicer, which the G-code names.
         let info = ModelInfo {
             title: meta.title,
             designer: meta.designer,
-            application: meta.application,
             plates: plate_pictures(&bytes, |n| plate.plates.contains(&n)),
             plate: Some(plate.number),
             plate_count: plate.plates.len(),

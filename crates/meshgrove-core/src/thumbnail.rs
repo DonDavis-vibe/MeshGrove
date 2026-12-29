@@ -141,8 +141,12 @@ fn gcode_thumbnail(
     let image = match embedded.clone() {
         Some(picture) => picture,
         None => {
-            let color = colors.first().copied().unwrap_or(GCODE_GREY);
-            loaders::gcode::render_paths(&gcode.paths, color, size)
+            // Each line in its filament's colour; one the file names no colour for in the first.
+            let fallback = colors.first().copied().unwrap_or(GCODE_GREY);
+            let color_of = |i: usize| {
+                gcode.tools.get(i).and_then(|&t| gcode.colors.get(usize::from(t))).copied().unwrap_or(fallback)
+            };
+            loaders::gcode::render_paths(&gcode.paths, color_of, size)
                 .ok_or_else(|| ThumbError::Permanent("no extruded paths and no preview picture".into()))?
         }
     };

@@ -161,6 +161,10 @@ pub(crate) fn parse_all_materials(bytes: &[u8]) -> Gcode {
     }
     if in_layers {
         close_layer(&out.paths, &mut out.layers);
+        // A slicer that writes no count of its layers still marks them.
+        if out.facts.layers.is_none_or(|n| n == 0) {
+            out.facts.layers = Some(out.layers.len() as u32);
+        }
     } else {
         (out.paths, out.tools) = (start_paths, start_tools);
         out.layers = layers_by_height(&out.paths);
@@ -462,9 +466,10 @@ fn bounds(paths: &[[Vec3; 2]]) -> Option<(Vec3, Vec3)> {
     Some(points.fold((first, first), |(lo, hi), p| (lo.min(*p), hi.max(*p))))
 }
 
-/// The extruded paths seen from the front-left and above, shaded by height (lower is darker),
-/// on a transparent `size` × `size` picture.
-pub fn render_paths(paths: &[[Vec3; 2]], color: [u8; 3], size: u32) -> Option<RgbaImage> {
+/// The extruded paths seen from the front-left and above, each in the colour `color_of` gives
+/// for its index (its filament's), shaded by height (lower is darker), on a transparent
+/// `size` × `size` picture.
+pub fn render_paths(paths: &[[Vec3; 2]], color_of: impl Fn(usize) -> [u8; 3], size: u32) -> Option<RgbaImage> {
     const SUPER: u32 = 2;
     let (lo, hi) = bounds(paths)?;
     let (az, el) = (45f32.to_radians(), 35f32.to_radians());
@@ -495,7 +500,8 @@ pub fn render_paths(paths: &[[Vec3; 2]], color: [u8; 3], size: u32) -> Option<Rg
     let offset = glam::Vec2::splat(big as f32 / 2.0) - (pmin + pmax) / 2.0 * scale;
     let height = (hi.z - lo.z).max(1e-3);
     let mut image = RgbaImage::new(big, big);
-    for &[a, b] in paths {
+    for (i, &[a, b]) in paths.iter().enumerate() {
+        let color = color_of(i);
         let shade = 0.42 + 0.58 * (((a.z + b.z) / 2.0 - lo.z) / height);
         // Lines across the view a little lighter than lines along it, for some texture.
         let direction = (b - a).truncate().normalize_or_zero();
@@ -597,10 +603,18 @@ G2 X15 Y5 I5 J0 E1.0
         let [x, y, z] = g.size_mm().unwrap();
         assert_eq!((x, z), (20.0, 0.2));
         assert!((y - 10.0).abs() < 1e-4, "the arc stays inside the square ({y})");
-        let picture = render_paths(&g.paths, g.colors[0], 64).unwrap();
+        let picture = render_paths(&g.paths, |_| g.colors[0], 64).unwrap();
         assert_eq!(picture.dimensions(), (64, 64));
         assert!(picture.pixels().any(|p| p[3] > 0), "something is drawn");
         assert_eq!(picture.get_pixel(0, 0)[3], 0, "transparent around it");
+    }
+
+    #[test]
+    fn the_drawn_paths_take_the_colour_of_their_filament() {
+        let paths = [[Vec3::ZERO, Vec3::new(20.0, 0.0, 0.0)], [Vec3::new(0.0, 0.0, 5.0), Vec3::new(20.0, 0.0, 5.0)]];
+        let picture = render_paths(&paths, |i| if i == 0 { [255, 0, 0] } else { [0, 0, 255] }, 64).unwrap();
+        let has = |red: bool| picture.pixels().any(|p| p[3] > 0 && if red { p[0] > p[2] } else { p[2] > p[0] });
+        assert!(has(true) && has(false), "both lines in their own colours");
     }
 
     #[test]
@@ -693,6 +707,7 @@ G1 X0 Y0 E1
         assert_eq!(g.used_colors(), [[255, 0, 0], [0, 0, 255]]);
         assert_eq!(g.facts.materials, ["PLA", "TPU"], "only the filaments that print");
         assert_eq!(parse_all_materials(orca.as_bytes()).facts.materials, ["PLA", "PETG", "TPU"]);
+        assert_eq!(g.facts.layers, Some(2), "counted where the header has no count");
 
         // Cura numbers its layers; a tool it names no colour for keeps all colours.
         let cura = ";FLAVOR:Marlin\n;LAYER_COUNT:2\n;LAYER:0\nG1 X0 Y0 Z0.3\nG1 X5 Y0 E1\n;LAYER:1\nG1 Z0.5\nT1\nG1 X5 Y5 E2\n";
