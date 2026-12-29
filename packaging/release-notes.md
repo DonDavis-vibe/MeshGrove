@@ -7,6 +7,29 @@ Video, screenshots and every download at a glance: [meshgrove.redneck-design.de]
 
 ## Highlights
 
+**G-code in 3D, layer by layer** (new in 0.17)
+
+- Selected G-code shows its toolpaths in the 3D viewer: in the side pane, the large preview and the model window. Each line has its filament's colour, the nozzle's width and the layer's height.
+- A slider at the right edge shows the print up to a layer, with that layer lit up and its number and height beside the knob. Drag it, click it or turn the wheel on it; after a click, ↑/↓ go one layer, Page Up/Down ten, Home and End to the first and the top.
+- Big files follow the slider at once, because the graphics card draws every line as one small box and the slider only says how many. On Linux with a GeForce RTX 3070 Ti, a 24 MB file from OrcaSlicer (700,000 lines) was read and ready to show in 0.16 s, a 150 MB file (six million lines) in 1.0 s.
+- Sliced projects of Bambu Studio and OrcaSlicer (`.gcode.3mf`) count as G-code now: print time, filament and cost of all plates added up, slicer and printer, and the warning when they were sliced for another printer. The tile shows the slicer's picture of the plate, and in the viewer each plate shows its toolpaths. Meshgrove reads such files in your library once more on the first start.
+- A double-click on G-code opens its model window, as for models. G-code tiles draw each line in its filament's colour, so a print with a colour change shows both.
+- A file whose slicer marks its layers but writes no count of them shows the counted layers.
+
+**The print bed in the viewer** (new in 0.17)
+
+- *View → Print bed* (or B) puts your printer's bed under the model at true scale: the first printer from *Settings → Printers* the model fits on, centred as a slicer places it, turned when the model only fits turned, with red edges where it sticks out. The grid has a line every 10 mm and a stronger one every 50 mm. The button in the bottom left corner switches the printer, and *Build volume* adds the printer's space as a faint box.
+- Keys 0–6 show the standard views as in the slicers: 0 angled, 1 top, 2 bottom, 3 front, 4 back, 5 left, 6 right (also on the number pad).
+- An axis compass in the top right corner of larger views: a click on an axis shows the model from that side, the house goes back to the angled view.
+- Meshgrove remembers both. The bed starts off, the compass on.
+
+**Smaller things** (new in 0.17)
+
+- Ctrl+Z takes back the newest change in the history, as its ↶ button does. Ctrl+Y or Ctrl+Shift+Z brings back the change undone last, if that was in this run. In a text field both keys stay the field's own.
+- `tag:garden,workshop` finds files with one of the two tags; several `tag:` must still all match. With two or more tags in the search, the sidebar's tags offer a switch between *all* and *any of them*.
+- The info pane estimates what a closed model weighs printed solid, for example "≈ 9.9 g PLA, solid". Pick the material under *Settings → Models & Units → Material for the weight*.
+- Fixed: in plugin panels the 3D view no longer goes blank for a moment with every new preview; a click beside the number in a field followed by typing replaces the number instead of adding to it (5.0 and an 8 became 5.08); and a panel no longer keeps every preview it ever showed until it is closed.
+
 **The viewer opens models much quicker** (new in 0.16)
 
 - Meshgrove comes with a quick viewer: *Open with → Meshgrove Viewer* in your file manager shows a model alone in its window, without loading the library. With a GeForce RTX 3070 Ti, a 1 GB STL is now on the screen within a second, the program's start included (see the table).
@@ -346,6 +369,7 @@ Every package includes STEP previews (OpenCascade). Nothing needs to be built.
 
 - Linux is the main platform. The Windows and macOS builds are built and tested automatically but have seen little real-world use yet, so please [report problems](https://github.com/DonDavis-vibe/MeshGrove/issues).
 - On Windows, "Open in slicer" always opens a new slicer window.
+- The G-code view shows the extruded lines: travel moves and colours by line type are not shown yet, and Prusa's binary G-code (`.bgcode`) is not read.
 - There are no thumbnails in Windows Explorer or the macOS Finder; the AppImage brings none for Linux file managers either (the .deb and .rpm do).
 
 ## License
@@ -358,6 +382,8 @@ If Meshgrove saves you time, you can leave a tip on [Ko-fi](https://ko-fi.com/do
 <summary><b>🇩🇪 Kurzfassung auf Deutsch</b></summary>
 
 **Meshgrove @VERSION@**: eine schnelle, native Galerie für 3D-Druck-Dateien unter Linux, Windows und macOS, mit echten Vorschauen für STL, 3MF, STEP, OBJ, PLY, glTF, G-code, Modelle in ZIP/7z/RAR, PDFs und Readmes, dazu Favoriten, Drucklisten und einem Druckprotokoll.
+
+**Neu in 0.17:** **G-Code in 3D, Schicht für Schicht.** Ausgewählter G-Code zeigt seine Bahnen im 3D-Viewer, im Seitenbereich, in der großen Vorschau und im Modellfenster, jede Linie in der Farbe ihres Filaments, so breit wie die Düse und so hoch wie die Schicht. Ein Regler am rechten Rand zeigt den Druck bis zu einer Schicht, diese hervorgehoben, mit Nummer und Höhe neben dem Knopf: ziehen, klicken oder das Mausrad darauf drehen, nach einem Klick ↑/↓ eine Schicht, Bild↑/Bild↓ zehn, Pos1 und Ende zur ersten und obersten. Auch große Dateien folgen dem Regler sofort; unter Linux mit einer GeForce RTX 3070 Ti war eine 24-MB-Datei aus OrcaSlicer (700.000 Linien) nach 0,16 s gelesen und bereit, eine 150-MB-Datei (sechs Millionen Linien) nach 1,0 s. Geslicte Projekte aus Bambu Studio und OrcaSlicer (`.gcode.3mf`) zählen jetzt als G-Code: Druckzeit, Filament und Kosten aller Platten zusammen, Slicer und Drucker und die Warnung, wenn für einen anderen Drucker geslicet wurde; die Kachel zeigt das Plattenbild des Slicers, im Viewer zeigt jede Platte ihre Bahnen. Ein Doppelklick auf G-Code öffnet sein Modellfenster wie bei Modellen, und G-Code-Kacheln zeichnen jede Linie in ihrer Filamentfarbe. **Das Druckbett im Viewer:** *Ansicht → Druckbett* (oder B) legt das Bett deines Druckers im echten Maßstab unter das Modell: den ersten Drucker aus *Einstellungen → Drucker*, auf den das Modell passt, mittig wie im Slicer, gedreht, wenn es nur gedreht passt, mit roten Kanten, wo es übersteht, und einem Gitter alle 10 mm, kräftiger alle 50 mm. Der Knopf unten links wechselt den Drucker, *Bauraum* zeigt dessen Raum als blassen Kasten. Die Tasten 0–6 zeigen die Standardansichten wie in den Slicern (0 schräg, 1 oben, 2 unten, 3 vorne, 4 hinten, 5 links, 6 rechts), und ein Achsen-Kompass oben rechts zeigt per Klick das Modell von jeder Seite. **Kleinigkeiten:** Strg+Z nimmt die neueste Änderung im Verlauf zurück, Strg+Y oder Strg+Umschalt+Z holt die zuletzt zurückgenommene wieder, wenn das in diesem Lauf war. `tag:garten,werkstatt` findet Dateien mit einem der beiden Tags; bei zwei oder mehr gesuchten Tags schalten die Tags der Seitenleiste zwischen *alle* und *einer davon* um. Der Info-Bereich schätzt, was ein geschlossenes Modell massiv gedruckt wiegt, etwa „≈ 9,9 g PLA, massiv“; das Material steht unter *Einstellungen → Modelle & Einheiten → Material fürs Gewicht*. Behoben: In Plugin-Panels wird die 3D-Ansicht bei jeder neuen Vorschau nicht mehr kurz leer, ein Klick neben die Zahl in einem Feld und Tippen ersetzt die Zahl, statt sie zu verlängern, und ein Panel behält nicht mehr jede Vorschau, die es je gezeigt hat.
 
 **Neu in 0.16:** **Der Viewer öffnet Modelle viel schneller.** Meshgrove bringt einen schnellen Viewer mit: *Öffnen mit → Meshgrove Viewer* im Dateimanager zeigt ein Modell allein in seinem Fenster, ohne die Bibliothek zu laden. Eine 1 GB große STL ist jetzt in weniger als einer Sekunde zu sehen, Programmstart inklusive: mit einer GeForce RTX 3070 Ti unter Windows 11 nach 0,65 statt 1,40 s, unter Linux nach 0,37 statt 1,40 s (Datei im Zwischenspeicher des Systems, weitere Werte in der Tabelle oben). Große STL-Dateien liest Meshgrove dafür auf mehreren Prozessorkernen und schreibt die Dreiecke direkt dorthin, wo die Grafikkarte sie abholt; auch jedes andere Format nimmt nach dem Lesen diesen Weg. Die Grafik startet im ersten Moment, neben dem Lesen des Modells statt nach dem Fenster. Eine große binäre STL auf einer langsamen Platte ist schon zu sehen, während sie noch gelesen wird, und füllt sich auf; drehen und zoomen kannst du sie dabei schon. Unter Windows öffnet sich das Fenster nicht mehr leer, sondern gleich mit dem Modell darin, bei großen Modellen zuerst mit dem Ladezeichen. Auch der erste Start nach dem Hochfahren von Windows geht schneller, vor allem von einer Festplatte. Unter Windows ohne Grafikkarte (virtuelle Maschinen, Remote-Sitzungen) zeichnet Meshgrove seine Fenster etwa achtmal so schnell, und die Galerie bleibt flüssig, während Vorschaubilder entstehen. Das Ladezeichen im Dateibereich ist dreimal so groß, so siehst du, dass ein Ordner noch gelesen wird. Behoben: Ein Fenster zu schließen, während sein Modell noch lud, konnte Meshgrove unter Linux mit NVIDIAs Treiber abstürzen lassen. Unter Windows ohne Grafikkarte konnte es in seltenen Fällen abstürzen, wenn es Fenster und Vorschaubilder gleichzeitig zeichnete.
 
