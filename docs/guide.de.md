@@ -56,7 +56,7 @@ Alles, was Meshgrove kann, und wie es geht. Installation und erste Schritte steh
 | **Tags und Notizen** | Tags und Notizen hängen am *Inhalt* der Datei und überleben so Umbenennen und Verschieben; **farbige Tags**, als Kärtchen oder Punkte auf den Kacheln; vorgeschlagene Tags für Themen (Garten, Werkstatt, Kinderzimmer …), Druck-Eigenschaften und Zustand; die Suche findet auch Notiztext; tägliche automatische Sicherung; Export und Import als JSON |
 | **Favoriten und Listen** | ★ Favoriten (Strg+D); **Sammlungen** über Ordner hinweg, von Hand oder als gespeicherte Suche, die aktuell bleibt; **Drucklisten** mit der gewünschten Stückzahl je Modell, beim Drucken abgehakt und danach archiviert; eine Druckliste wird zur **PDF-Checkliste** mit Bildern oder zur CSV-Datei |
 | **Druckprotokoll** | Drucke als gedruckt oder fehlgeschlagen eintragen (und zurücknehmen); Kacheln zeigen ✓2 oder ✗; nur Ungedrucktes, Gedrucktes oder Fehlgeschlagenes zeigen; Suche mit `is:gedruckt`, `is:ungedruckt`, `is:fehlgeschlagen` |
-| **G-code** | Vorschau aus dem Bild, das der Slicer eingebettet hat (PNG, JPG, QOI), sonst aus den gezeichneten Druckbahnen; Slicer, Drucker, Druckzeit, Filament (Gramm, Meter, Material, Farbe), Schichten, Düse und Kosten; eine Warnung, wenn eine Datei für einen anderen Drucker gesliced wurde |
+| **G-code** | Vorschau aus dem Bild, das der Slicer eingebettet hat (PNG, JPG, QOI), sonst aus den gezeichneten Druckbahnen; **die Druckbahnen in 3D mit Schichtregler** (der Druck bis zu jeder Schicht, diese Schicht hervorgehoben); geslicte Projekte aus Bambu Studio / OrcaSlicer (`.gcode.3mf`) mit ihren Platten; Slicer, Drucker, Druckzeit, Filament (Gramm, Meter, Material, Farbe), Schichten, Düse und Kosten; eine Warnung, wenn eine Datei für einen anderen Drucker gesliced wurde |
 | **Readmes** | Textdateien (`.txt`, `.md`, `.nfo`, `README`, `LICENSE`) bekommen eine Seitenvorschau; der Vorschau-Bereich zeigt sie ganz, Markdown formatiert, Links öffnen im Browser; ein gewählter Ordner zeigt sein Readme |
 | **Drucker** | Alle deine Drucker mit Bauraum, gefunden in Anycubic Slicer Next, OrcaSlicer, Bambu Studio und PrusaSlicer oder von Hand eingetragen; jedes Modell sagt, auf welche Drucker es passt, Kacheln markieren Modelle, die nur gedreht (↻ 41°) oder auf keinen Drucker passen (✕); G-code wird seinem Drucker zugeordnet; Suche mit `passt:"Kobra S1"` und `is:zugross` |
 | **Druckbarkeits-Check** | Jedes Modell wird auf Löcher (offene Kanten), Kanten an mehr als zwei Flächen, Dreiecke ohne Fläche, getrennte Teile und Volumen (mit dem Gewicht eines massiven Drucks) geprüft, dazu auf verdächtige Größen (in Zoll gezeichnet?); ⚠ auf der Kachel, Einzelheiten im Bereich *Info*, `is:problem` in der Suche |
@@ -270,8 +270,8 @@ Der Bereich *Info* (unter dem Viewer, solange du ihn nicht verschiebst) zeigt:
 - die **Druckbarkeits-Prüfung** (siehe [Druckbarkeits-Check](#druckbarkeits-check))
 - bei 3MF: Titel, Designer, das erzeugende Programm, die **Filamente** (Farbe, Slot und
   Material) und ob die Vorschau das eingebettete Bild des Slicers ist
-- bei G-code: Slicer, Drucker, Druckzeit, Filament, Schichten, Düse und Kosten (siehe
-  [G-code-Dateien](#g-code-dateien))
+- bei G-code: Slicer, Drucker, Druckzeit, Filament, Schichten, Düse und Kosten, dazu die
+  Druckbahnen in 3D mit Schichtregler (siehe [G-code-Dateien](#g-code-dateien))
 - Knöpfe, um das Modell im Slicer oder im Mesh-Editor zu öffnen
 - die **Listen**, auf denen die Datei steht, und ihr ★ (ein Klick auf eine Liste zeigt sie), das
   **Druckprotokoll** mit *Gedruckt* / *Fehlgeschlagen* / *Rückgängig*, und auf einer gezeigten
@@ -406,7 +406,8 @@ Modelle und G-code haben einen Druckstatus, andere Dateien nicht.
 
 ### G-code-Dateien
 
-G-code-Dateien (`.gcode`, `.gco`, `.g`) bekommen eine Vorschau wie Modelle:
+G-code-Dateien (`.gcode`, `.gco`, `.g`) und geslicte Projekte (`.gcode.3mf`) bekommen eine
+Vorschau wie Modelle:
 
 - **Das Bild des Slicers**, wenn die Datei eines enthält (PrusaSlicer, OrcaSlicer, Bambu Studio,
   Anycubic Slicer Next, Cura mit Vorschau-Plugin; PNG, JPG und QOI). Genommen wird das größte.
@@ -420,8 +421,31 @@ Schichten und die Schichthöhe, die Düse und die Filamentkosten (in der Währun
 Slicer-Profils). Wurde eine Datei für keinen deiner Drucker gesliced (siehe
 [Drucker und Druckbett-Check](#drucker-und-druckbett-check)), steht der Drucker in Orange da und die Kachel bekommt ein
 kleines `⚠ 🖨`, damit keine Datei für die falsche Maschine auf der SD-Karte landet. G-code zählt
-als druckbar: Er hat ein Druckprotokoll und bleibt bei *Nur Modelle und G-code* sichtbar. Ein
-Doppelklick öffnet die Datei im Standardprogramm, meist der G-code-Ansicht des Slicers.
+als druckbar: Er hat ein Druckprotokoll und bleibt bei *Nur Modelle und G-code* sichtbar.
+
+**Die Druckbahnen in 3D.** Ausgewählt zeigt die Datei ihre Druckbahnen im 3D-Viewer, in den
+Farben ihrer Filamente, so breit wie die Linien der Düse und eine Schicht hoch. Ein Doppelklick
+(oder Enter) öffnet sie im Modell-Fenster, die Leertaste in der großen Vorschau, wie bei
+Modellen; mit *Einstellungen → Allgemein → Modelle öffnen* kann G-code weiter ins
+Standardprogramm gehen. Die Kachel behält das Bild des Slicers und dreht sich nicht.
+
+Der **Schichtregler** am rechten Rand der Ansicht zeigt den Druck bis zu einer Schicht, diese
+Schicht hervorgehoben und die darunter etwas dunkler. Neben seinem Knopf stehen die Schicht und
+ihre Höhe (`Schicht 17/240`, `3,4 mm`). Zieh ihn oder klick darauf, oder dreh das Mausrad über
+ihm; nach einem Klick gehen ↑/↓ eine Schicht weiter, Bild↑/Bild↓ zehn, Pos1 zur ersten und Ende
+nach oben, wo wieder der ganze Druck zu sehen ist. Auch Dateien mit Millionen Linien folgen dem
+Regler sofort: Die Schichten werden nicht neu geladen, nur bis zu einer anderen gezeichnet.
+Messen und Drahtgitter entfallen bei Druckbahnen; der Bild-Export zeigt die Schichten so, wie du
+sie siehst.
+
+**Geslicte Projekte** (`.gcode.3mf`, wie Bambu Studio und OrcaSlicer eine geslicte Platte
+exportieren) sind ein 3MF-Paket mit dem G-code jeder geslicten Platte darin. Meshgrove liest sie
+wie eine G-code-Datei: Druckzeit, Filament und Kosten aller Platten zusammengezählt, Slicer und
+Drucker (aus den Projekteinstellungen, wenn der G-code keinen nennt) und das ⚠, wenn das Projekt
+für einen anderen Drucker gesliced wurde. Die Kachel zeigt das Plattenbild des Slicers. Im Viewer
+steht die erste Platte; bei mehreren kommen ihre Bilder unter die Angaben, und ein Klick auf eins
+zeigt deren Druckbahnen. *Im Slicer öffnen* bleibt: Bambu Studio und OrcaSlicer öffnen diese
+Dateien druckfertig.
 
 ### Readmes und Textdateien
 
@@ -893,10 +917,11 @@ Strg heißt auf macOS ⌘ Cmd.
 | ← → ↑ ↓, Pos1, Ende | Auswahl bewegen |
 | Enter | Ausgewählten Ordner oder Archiv öffnen; ein Modell im eigenen Fenster (oder wie für den Doppelklick eingestellt); andere Dateien im Standardprogramm |
 | Esc (im Modell-Fenster) | Fenster schließen |
-| ←, → (im Modell-Fenster) | Das vorige, das nächste Modell des Ordners |
+| ←, → (im Modell-Fenster) | Die vorige, die nächste Datei des Ordners (Modelle und G-code) |
 | W (im Modell-Fenster) | Drahtgitter an oder aus |
 | 0–6 (im 3D-Viewer, in der großen Vorschau und im Modell-Fenster) | Standardansichten wie in den Slicern: 0 schräg, 1 oben, 2 unten, 3 vorne, 4 hinten, 5 links, 6 rechts |
 | B (im 3D-Viewer, in der großen Vorschau und im Modell-Fenster) | Druckbett an oder aus |
+| ↑ ↓, Bild↑/Bild↓, Pos1, Ende (Schichtregler bei G-code, nach einem Klick darauf) | Eine Schicht, zehn Schichten, die erste, ganz oben |
 | Rücktaste, Alt+↑ | Übergeordneter Ordner |
 | Alt+←, Alt+→, Maustasten 4 / 5 | Zurück, vor |
 | Leertaste | Große Vorschau des gewählten Modells (Esc oder Leertaste schließt sie; ☰ zeigt ihre Werkzeuge) |
@@ -919,6 +944,7 @@ Strg heißt auf macOS ⌘ Cmd.
 | **Maus auf einer Modell-Kachel** | Darüberfahren: dreht sich · Ziehen: von Hand drehen · Mausrad beim Ziehen: zoomen |
 | **Maus auf der Kopfzeile eines Bereichs** | Ziehen: Bereich verschieben (nicht, wenn in den Einstellungen fixiert) |
 | **Maus im 3D-Viewer** | Linke Taste ziehen: drehen · rechte/mittlere Taste ziehen: verschieben · Mausrad: zoomen · Doppelklick: zurücksetzen |
+| **Maus auf dem Schichtregler** (G-code) | Ziehen oder klicken: bis zu dieser Schicht zeigen · Mausrad: eine Schicht hoch oder runter |
 
 ## Unterstützte Dateitypen
 
@@ -931,7 +957,8 @@ Strg heißt auf macOS ⌘ Cmd.
 | PLY | `.ply` | ✔ | ✔ | ASCII und binär; Vertex- und Flächenfarben (Scans, MeshLab); Punktwolken ohne Flächen werden nicht gezeigt |
 | glTF | `.glb`, `.gltf` | ✔ | ✔ | Alle Netze der Szene mit Grundfarben, Vertex-Farben und Texturen; externe Puffer und Texturen werden neben der Datei gelesen. glTF rechnet in **Metern**, ein Modell mit 1 Einheit Breite erscheint also als 1000 mm; für Modelle in Millimetern (KI-Generatoren, viele Exporte) *Einstellungen → Modelle & Einheiten → 3D-Modelle → Millimeter (wie STL)* wählen |
 | Archive | `.zip`, `.7z`, `.rar`, `.tar`, `.tar.gz`, `.tgz`, … | Mosaik | Inhalt | Wie Ordner durchsuchbar, über libarchive |
-| G-code | `.gcode`, `.gco`, `.g` | ✔ | – | Das vom Slicer eingebettete Bild (PNG, JPG, QOI), sonst die Druckbahnen; Druckangaben aus den Kommentaren (OrcaSlicer, Anycubic, Bambu Studio, PrusaSlicer, Cura). Binärer G-code (`.bgcode`) wird noch nicht gelesen |
+| G-code | `.gcode`, `.gco`, `.g` | ✔ | Druckbahnen | Das vom Slicer eingebettete Bild (PNG, JPG, QOI), sonst die Druckbahnen; Druckangaben aus den Kommentaren (OrcaSlicer, Anycubic, Bambu Studio, PrusaSlicer, Cura); in 3D die Druckbahnen mit Schichtregler. Binärer G-code (`.bgcode`) wird noch nicht gelesen |
+| Geslicte Projekte | `.gcode.3mf` | ✔ | Druckbahnen | Bambu Studio und OrcaSlicer: die Plattenbilder, die Druckangaben des G-codes darin (alle Platten zusammengezählt), die Druckbahnen jeder Platte mit Schichtregler |
 | Bilder | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp` | ✔ | – | Im Vorschau-Bereich groß angezeigt |
 | PDF | `.pdf` | Erste Seite | – | Braucht `pdftoppm` von poppler |
 | Text | `.txt`, `.md`, `.markdown`, `.nfo`, `README`, `LICENSE`, `COPYING` | Erste Seite | – | Im Vorschau-Bereich ganz angezeigt, Markdown formatiert; UTF-8, UTF-16 und Latin-1 |

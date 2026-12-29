@@ -56,7 +56,7 @@ Everything Meshgrove does, and how. Installation and the first steps are in the
 | **Tags and notes** | Tags and notes belong to the file *content*, so they survive renames and moves; **tags in colours**, as pills or dots on the tiles; suggested tags for themes (garden, workshop, kids' room …), print properties and state; the search finds note text too; daily automatic backups; export and import as JSON |
 | **Favourites and lists** | ★ favourites (Ctrl+D); **collections** across folders, hand-picked or a saved search that stays current; **print lists** with the copies you need of each model, ticked off as you print, then archived; a print list becomes a **PDF checklist** with pictures or a CSV file |
 | **Print log** | Log a print as printed or failed (and undo it); tiles show ✓2 or ✗; show only what is not printed yet, printed or failed; search with `is:printed`, `is:unprinted`, `is:failed` |
-| **G-code** | Previews from the picture the slicer embedded (PNG, JPG, QOI), or the toolpaths drawn when there is none; slicer, printer, print time, filament (grams, metres, material, colour), layers, nozzle and cost; a warning when a file was sliced for another printer |
+| **G-code** | Previews from the picture the slicer embedded (PNG, JPG, QOI), or the toolpaths drawn when there is none; **the toolpaths in 3D with a layer slider** (the print up to any layer, that layer highlighted); sliced Bambu Studio / OrcaSlicer projects (`.gcode.3mf`) with their plates; slicer, printer, print time, filament (grams, metres, material, colour), layers, nozzle and cost; a warning when a file was sliced for another printer |
 | **Readmes** | Text files (`.txt`, `.md`, `.nfo`, `README`, `LICENSE`) get a page preview; the preview pane shows them in full, Markdown formatted with links that open in the browser; a selected folder shows its readme |
 | **Printers** | All your printers with their build volumes, found in Anycubic Slicer Next, OrcaSlicer, Bambu Studio and PrusaSlicer or entered by hand; each model says which printers it fits on, tiles mark models that fit only when turned (↻ 41°) or on no printer (✕); G-code is matched to its printer; search with `passt:"Kobra S1"` and `is:zugross` |
 | **Printability check** | Every model is checked for holes (open edges), edges shared by more than two faces, faces without area, separate parts and volume (with the weight of a solid print), and for suspicious sizes (drawn in inches?); ⚠ on the tile, details in the info pane, `is:problem` in the search |
@@ -250,8 +250,8 @@ The *Info* pane (below the viewer unless you move it) shows:
 - the **printability check** (see [Printability check](#printability-check))
 - for 3MF: title, designer, the application that wrote it, the **filaments** (colour, slot and
   material) and whether the preview comes from the slicer's embedded picture
-- for G-code: slicer, printer, print time, filament, layers, nozzle and cost (see
-  [G-code files](#g-code-files))
+- for G-code: slicer, printer, print time, filament, layers, nozzle and cost, and the
+  toolpaths in 3D with a layer slider (see [G-code files](#g-code-files))
 - buttons to open the model in the slicer or the mesh editor
 - the **lists** the file is on and its ★ (click a list to show it), the **print log** with
   *Printed* / *Failed* / *Undo*, and on a shown print list the copies with − and +
@@ -378,7 +378,8 @@ printed yet, what was printed, or what failed last time; the search knows `is:pr
 
 ### G-code files
 
-G-code files (`.gcode`, `.gco`, `.g`) get a preview like models:
+G-code files (`.gcode`, `.gco`, `.g`) and sliced projects (`.gcode.3mf`) get a preview like
+models:
 
 - **The slicer's own picture** when the file contains one (PrusaSlicer, OrcaSlicer, Bambu Studio,
   Anycubic Slicer Next, Cura with a thumbnail plugin; PNG, JPG and QOI). The largest one is used.
@@ -392,7 +393,28 @@ height, nozzle and filament cost (in the currency of your slicer profile). When 
 for none of your printers (see [Printers and the bed check](#printers-and-the-bed-check)), the printer is shown in
 orange and the tile gets a small `⚠ 🖨` badge, so a file for the wrong machine does not end up on
 the SD card. G-code counts as printable: it has a print log and passes *Models and G-code only*.
-A double-click opens the file in its default app, usually the slicer's G-code viewer.
+
+**The toolpaths in 3D.** Selected, the file shows its toolpaths in the 3D viewer, in the colours
+of its filaments, as wide as the nozzle's lines and a layer high. A double-click (or Enter) opens
+them in a model window, Space in the large preview, as for models; *Settings → General →
+Opening models* can still send G-code to its default app. The tile keeps the slicer's picture and
+does not turn.
+
+The **layer slider** at the right edge of the view shows the print up to a layer, with that
+layer highlighted and the layers below a little darker. Beside its knob it tells the layer and
+its height (`Layer 17/240`, `3.4 mm`). Drag it or click on it, or turn the mouse wheel on it;
+after a click ↑/↓ move one layer, Page Up/Page Down ten, Home goes to the first and End to the
+top, where the whole print shows again. Even files with millions of lines follow the slider
+at once: the layers are not loaded again, only drawn up to another one. Measuring and the
+wireframe are left out for toolpaths; the picture export shows the layers as you see them.
+
+**Sliced projects** (`.gcode.3mf`, as Bambu Studio and OrcaSlicer export a sliced plate) are a
+3MF package with the G-code of each sliced plate inside. Meshgrove reads them like a
+G-code file: print time, filament and cost of all plates added up, slicer and printer (from the
+project settings when the G-code names none) and the ⚠ when it was sliced for another printer.
+The tile shows the slicer's plate picture. In the viewer the first plate is shown; with several
+plates their pictures come below the facts, and a click on one shows its toolpaths. *Open in
+slicer* stays: Bambu Studio and OrcaSlicer open these files ready to print.
 
 ### Readmes and text files
 
@@ -833,10 +855,11 @@ Ctrl means ⌘ Cmd on macOS.
 | ← → ↑ ↓, Home, End | Move the selection |
 | Enter | Open the selected folder or archive; a model in its own window (or as set for double-click); other files in their default app |
 | Esc (in a model window) | Close the window |
-| ←, → (in a model window) | The previous, the next model of the folder |
+| ←, → (in a model window) | The previous, the next file of the folder (models and G-code) |
 | W (in a model window) | Wireframe on or off |
 | 0–6 (in the 3D viewer, the large preview and a model window) | Standard views as in the slicers: 0 angled, 1 top, 2 bottom, 3 front, 4 back, 5 left, 6 right |
 | B (in the 3D viewer, the large preview and a model window) | Print bed on or off |
+| ↑ ↓, Page Up/Down, Home, End (layer slider of G-code, after a click on it) | One layer, ten layers, the first, the top |
 | Backspace, Alt+↑ | Parent folder |
 | Alt+←, Alt+→, mouse buttons 4 / 5 | Back, forward |
 | Space | Large preview of the selected model (Esc or Space closes it; ☰ shows its tools) |
@@ -859,6 +882,7 @@ Ctrl means ⌘ Cmd on macOS.
 | **Mouse on a model tile** | Hover: spin · drag: turn · wheel while dragging: zoom |
 | **Mouse on a pane header** | Drag: move the pane (not when locked in the settings) |
 | **Mouse in the 3D viewer** | Left drag: turn · right/middle drag: pan · wheel: zoom · double-click: reset |
+| **Mouse on the layer slider** (G-code) | Drag or click: show up to that layer · wheel: one layer up or down |
 
 ## Supported file types
 
@@ -871,7 +895,8 @@ Ctrl means ⌘ Cmd on macOS.
 | PLY | `.ply` | ✔ | ✔ | ASCII and binary; vertex and face colours (scans, MeshLab); point clouds without faces are not shown |
 | glTF | `.glb`, `.gltf` | ✔ | ✔ | All meshes of the scene with base colours, vertex colours and textures; external buffers and textures are read from next to the file. glTF counts in **metres**, so a model 1 unit wide shows as 1000 mm; for models meant in millimetres (AI generators, many exports) choose *Settings → Models & Units → 3D models → Millimetres (like STL)* |
 | Archives | `.zip`, `.7z`, `.rar`, `.tar`, `.tar.gz`, `.tgz`, … | Mosaic | Members | Browsed like folders through libarchive |
-| G-code | `.gcode`, `.gco`, `.g` | ✔ | – | The picture the slicer embedded (PNG, JPG, QOI), otherwise the toolpaths; print facts from the comments (OrcaSlicer, Anycubic, Bambu Studio, PrusaSlicer, Cura). Binary G-code (`.bgcode`) is not read yet |
+| G-code | `.gcode`, `.gco`, `.g` | ✔ | Toolpaths | The picture the slicer embedded (PNG, JPG, QOI), otherwise the toolpaths; print facts from the comments (OrcaSlicer, Anycubic, Bambu Studio, PrusaSlicer, Cura); in 3D the toolpaths with a layer slider. Binary G-code (`.bgcode`) is not read yet |
+| Sliced projects | `.gcode.3mf` | ✔ | Toolpaths | Bambu Studio and OrcaSlicer: the plate pictures, the print facts of the G-code inside (all plates added up), the toolpaths of each plate with the layer slider |
 | Images | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp` | ✔ | – | Shown large in the preview pane |
 | PDF | `.pdf` | First page | – | Needs `pdftoppm` from poppler |
 | Text | `.txt`, `.md`, `.markdown`, `.nfo`, `README`, `LICENSE`, `COPYING` | First page | – | Shown in full in the preview pane, Markdown formatted; UTF-8, UTF-16 and Latin-1 |

@@ -302,4 +302,55 @@ mod tests {
         });
         assert_eq!(pictures[0], pictures[1]);
     }
+
+    /// G-code toolpaths are drawn as the print stands at a layer: what lies above it stays
+    /// out of the picture, the camera stays where it is, and the top layer shows it all.
+    #[test]
+    fn toolpaths_show_the_print_up_to_a_layer() {
+        use crate::renderer::{PathSegment, PreparedMesh, Toolpaths};
+        use meshgrove_core::loaders::gcode::GcodeLayer;
+        let _alone = alone();
+        let gpu = match HeadlessRenderer::new() {
+            Ok(gpu) => gpu,
+            Err(e) if std::env::var_os("MESHGROVE_REQUIRE_GPU").is_none() => {
+                eprintln!("skipping GPU test: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        // A hollow tower 20 mm wide and 20 mm high: 40 layers of a square.
+        let mut paths = Toolpaths { width: 0.8, height: 0.5, ..Default::default() };
+        let corners = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0], [0.0, 0.0]];
+        for layer in 0..40u32 {
+            let z = 0.5 * (layer + 1) as f32;
+            for side in corners.windows(2) {
+                let [a, b] = [side[0], side[1]].map(|[x, y]| [x, y, z]);
+                paths.segments.push(PathSegment { from: a, to: b, color: [200, 80, 40, 255], layer });
+            }
+            paths.layers.push(GcodeLayer { end: paths.segments.len() as u32, z });
+        }
+        let (device, queue, renderer) = gpu.parts();
+        let mesh = PreparedMesh::of_paths(paths).unwrap().upload(device, queue);
+        assert!(mesh.is_toolpaths() && mesh.layers().len() == 40);
+        assert_eq!(mesh.byte_size(), 160 * 32);
+        assert!((mesh.bounds.size() - glam::Vec3::new(20.8, 20.8, 20.0)).length() < 1e-4, "{:?}", mesh.bounds);
+
+        let picture = |layer| {
+            let view = ViewParams { layer, ..ViewParams::default() };
+            renderer.render_image(device, queue, &mesh, &view, 128, 128).unwrap()
+        };
+        let drawn_above =
+            |image: &RgbaImage, row: u32| image.enumerate_pixels().filter(|(_, y, p)| *y < row && p[3] > 0).count();
+        let all = picture(None);
+        assert!(drawn_above(&all, 40) > 100, "the tower's top is drawn: {}", drawn_above(&all, 40));
+        let low = picture(Some(4));
+        if let Some(dir) = std::env::var_os("MESHGROVE_TEST_PICTURES") {
+            all.save(std::path::Path::new(&dir).join("toolpaths-all.png")).unwrap();
+            low.save(std::path::Path::new(&dir).join("toolpaths-layer5.png")).unwrap();
+        }
+        assert_eq!(drawn_above(&low, 40), 0, "nothing above the fifth layer");
+        assert!(low.pixels().filter(|p| p[3] > 0).count() > 200, "the first layers are");
+        assert_eq!(picture(Some(39)), all, "the top layer shows all of it as it is");
+        assert_eq!(picture(Some(400)), all, "so does a layer the print does not have");
+    }
 }

@@ -491,7 +491,7 @@ impl Gallery {
         }
         // Held button counts too: press-and-scroll without moving should zoom as well.
         let held = response.dragged() || response.is_pointer_button_down_on();
-        if !(response.hovered() || held) || !crate::meshes::viewable(e.kind) {
+        if !(response.hovered() || held) || !crate::meshes::turntable(e.kind) {
             return None;
         }
         let drag =

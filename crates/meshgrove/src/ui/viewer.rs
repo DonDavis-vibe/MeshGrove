@@ -1,6 +1,7 @@
 //! Interactive 3D view of the selected model (orbit, pan, zoom), drawn by the shared renderer,
 //! with standard views, picture export and point-to-point measuring; for a plugin's mesh view
-//! also painting on the model ([`PaintMode`], gestures in [`super::paint`]).
+//! also painting on the model ([`PaintMode`], gestures in [`super::paint`]). G-code shows as its
+//! toolpaths, with a slider for the layer ([`super::layer_slider`]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use meshgrove_core::{Aabb, Kind};
 use meshgrove_render::{Framing, GpuMesh, Renderer, ViewParams, project_point, view_projection, view_ray};
 
 use super::bed::{self, PlacedBed, Screen};
+use super::layer_slider::LayerSlider;
 use super::offscreen::{OffscreenView, pixel_size};
 use super::paint::{self, Action, Gestures, Outbox, Tool};
 use crate::i18n;
@@ -197,6 +199,8 @@ pub struct ModelViewer {
     /// The tree to pick on in the soup of a `MeshSource::Memory`.
     picking: Option<Arc<Bvh>>,
     light: Light,
+    /// The layer G-code toolpaths are shown up to.
+    layers: LayerSlider,
 }
 
 /// What the 3D mouse did since the last frame, for the viewer that has the focus.
@@ -262,6 +266,7 @@ impl ModelViewer {
             dimensions_ui: Default::default(),
             typed: Vec::new(),
             light: Light::default(),
+            layers: LayerSlider::default(),
         }
     }
 
@@ -554,7 +559,13 @@ impl ModelViewer {
     /// The width of the wireframe's lines in a picture that has `pixels` for each point of the
     /// interface; 0 without wireframe.
     fn edges(&self, pixels: f32) -> f32 {
-        if self.wireframe { EDGE_POINTS * pixels } else { 0.0 }
+        let toolpaths = self.mesh.as_ref().is_some_and(|m| m.is_toolpaths());
+        if self.wireframe && !toolpaths { EDGE_POINTS * pixels } else { 0.0 }
+    }
+
+    /// Where the layer slider of G-code toolpaths stands in the view `rect`, if it is shown.
+    fn layer_slider_area(&self, rect: Rect) -> Option<Rect> {
+        LayerSlider::area(rect).filter(|_| self.mesh.as_ref().is_some_and(|m| m.layers().len() > 1))
     }
 
     /// Test hook: shows a standard view (`top`, `front`, …) as soon as the model is there.
@@ -622,6 +633,7 @@ impl ModelViewer {
             self.source = source;
             self.picking = None;
             self.light = Light::default();
+            self.layers = LayerSlider::default();
             self.reset_view();
             if self.measure.is_some() {
                 self.measure = Some(Measure::default()); // other model: pick again
@@ -713,6 +725,7 @@ impl ModelViewer {
         let (w, h) = (((w as f32 * supersample) as u32).min(max), ((h as f32 * supersample) as u32).min(max));
         self.view.studio = studio;
         self.view.edges = self.edges(w as f32 / rect.width());
+        self.view.layer = self.layers.layer();
         // Not where egui goes over the frame again (something else in it is laid out for the first
         // time, as in a window's first frame): nobody would see this picture.
         if !ui.ctx().will_discard() {
@@ -746,6 +759,10 @@ impl ModelViewer {
             let mark = Rect::from_min_size(rect.right_bottom() - vec2(38.0, 38.0), vec2(32.0, 32.0));
             super::loading::paint_at(ui, mark, response.id.with("growing"));
         }
+        if self.layer_slider_area(rect).is_some() && self.layers.ui(ui, rect, mesh.layers()) {
+            self.dirty = true;
+            ui.ctx().request_repaint();
+        }
         if self.tools
             && let Some(m) = self.toolbar(ui, rect, rs, renderer, &mesh)
         {
@@ -764,7 +781,10 @@ impl ModelViewer {
         if response.dragged_by(PointerButton::Secondary) || response.dragged_by(PointerButton::Middle) {
             self.pan(rect, response.drag_delta());
         }
-        if response.hovered() {
+        // The wheel on the layer slider moves the layer.
+        let on_slider =
+            self.layer_slider_area(rect).zip(ui.input(|i| i.pointer.hover_pos())).is_some_and(|(a, p)| a.contains(p));
+        if response.hovered() && !on_slider {
             self.zoom(ui.input(|i| i.smooth_scroll_delta.y));
         }
         let on_compass = response.interact_pointer_pos().is_some_and(|at| self.over_compass(rect, at));
@@ -1037,12 +1057,14 @@ impl ModelViewer {
         // One kind of button along the bar, all as high as the menu's. Where the view is too
         // narrow for their words, the signs alone stand (the words are in the tooltips).
         use super::settings_kit::{bar_button_if, bar_button_width};
-        let can_measure = self.painting.as_ref().is_none_or(|p| p.leaving);
+        // Toolpaths have no surface to measure on and no triangles for a wireframe.
+        let triangles = !mesh.is_toolpaths();
+        let can_measure = self.painting.as_ref().is_none_or(|p| p.leaving) && triangles;
         let words = [
             (true, format!("🎥 {} ▾", t!("viewer.views"))),
             (can_measure, format!("📏 {}", t!("viewer.measure"))),
             (self.frame.is_some(), format!("⬜ {}", t!("viewer.frame"))),
-            (true, format!("🕸 {}", t!("viewer.wireframe"))),
+            (triangles, format!("🕸 {}", t!("viewer.wireframe"))),
             (true, format!("📷 {}", t!("viewer.picture"))),
         ];
         let needed: f32 =
@@ -1093,7 +1115,10 @@ impl ModelViewer {
             self.frame_shown = !self.frame_shown;
             self.dirty = true;
         }
-        if bar_button_if(ui, &label(3, "🕸"), true, self.wireframe).on_hover_text(t!("viewer.wireframe_hint")).clicked()
+        if triangles
+            && bar_button_if(ui, &label(3, "🕸"), true, self.wireframe)
+                .on_hover_text(t!("viewer.wireframe_hint"))
+                .clicked()
         {
             self.toggle_wireframe();
         }

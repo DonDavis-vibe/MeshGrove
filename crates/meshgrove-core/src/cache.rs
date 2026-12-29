@@ -17,6 +17,9 @@ use crate::loaders::gcode::GcodeFacts;
 pub const RENDER_VERSION: u32 = 1;
 /// 3MF previews gained colours and filament facts in version 2; other kinds kept their previews.
 const RENDER_VERSION_3MF: u32 = 2;
+/// G-code previews name only the filaments that print since `g2`, and sliced projects
+/// (`.gcode.3mf`, 3MF until then) are G-code with their print facts.
+const RENDER_VERSION_GCODE: &str = "g2";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ThumbMeta {
@@ -73,7 +76,9 @@ impl ThumbCache {
         let name = entry.map(Path::new).unwrap_or(path);
         let ext = name.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
         let version = match ext.as_deref() {
+            Some("3mf") if crate::formats::is_sliced_project(&name.to_string_lossy()) => RENDER_VERSION_GCODE.into(),
             Some("3mf") => RENDER_VERSION_3MF.to_string(),
+            Some("gcode" | "gco" | "g") => RENDER_VERSION_GCODE.into(),
             // glTF sizes follow the unit setting; metres keep the plain version.
             Some("glb" | "gltf") if gltf == GltfUnit::Millimetres => format!("{RENDER_VERSION}mm"),
             // STL, OBJ and PLY sizes follow the unit of the files.
@@ -316,5 +321,16 @@ mod tests {
         }
         assert_eq!(key("/lib/a.glb", GltfUnit::Metres, mm), key("/lib/a.glb", GltfUnit::Metres, inch));
         assert_eq!(key("/lib/a.3mf", GltfUnit::Metres, mm), key("/lib/a.3mf", GltfUnit::Metres, inch));
+        // Previews made before G-code named only the filaments that print, and before sliced
+        // projects were G-code, are made again.
+        let nanos = t.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let before = |version: &str, p: &str| {
+            let hash = blake3::hash(format!("{version}\0{p}\0100\0{nanos}\0").as_bytes());
+            hash.to_hex()[..32].to_string()
+        };
+        assert_eq!(key("/lib/a.3mf", GltfUnit::Metres, mm), before("2", "/lib/a.3mf"), "as before");
+        assert_eq!(key("/lib/a.stl", GltfUnit::Metres, mm), before("1", "/lib/a.stl"), "as before");
+        assert_ne!(key("/lib/a.gcode.3mf", GltfUnit::Metres, mm), before("2", "/lib/a.gcode.3mf"));
+        assert_ne!(key("/lib/a.gcode", GltfUnit::Metres, mm), before("1", "/lib/a.gcode"));
     }
 }

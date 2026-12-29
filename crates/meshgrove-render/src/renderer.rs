@@ -1,9 +1,10 @@
 use glam::{Mat4, Quat, Vec2, Vec3};
+use meshgrove_core::loaders::gcode::GcodeLayer;
 use meshgrove_core::{Aabb, Mesh};
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::upload::upload_around;
+use crate::upload::{filled_buffer, upload_around};
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// sRGB so the shader can work in linear light and PNGs / egui get gamma-correct pixels.
@@ -46,6 +47,9 @@ pub struct ViewParams {
     /// turning about the view axis and going over the poles. When set, it replaces the azimuth
     /// and elevation, which keep the model upright.
     pub orientation: Option<Quat>,
+    /// Toolpaths (G-code): the print up to this layer (counted from 0), that layer lit up.
+    /// `None`, or the top layer, shows all of it as it is.
+    pub layer: Option<u32>,
 }
 
 impl Default for ViewParams {
@@ -61,6 +65,7 @@ impl Default for ViewParams {
             studio: false,
             edges: 0.0,
             orientation: None,
+            layer: None,
         }
     }
 }
@@ -77,6 +82,9 @@ struct Uniforms {
     wire: [f32; 4],
     /// xyz: [`GpuMesh::origin`].
     origin: [f32; 4],
+    /// Toolpaths: x the width of the lines, y their height, z the layer that is lit up (−1 for
+    /// none).
+    path: [f32; 4],
 }
 
 /// A mesh uploaded to the GPU. It is shown recentred on its bounding-box centre, for float
@@ -93,6 +101,72 @@ pub struct GpuMesh {
     pub triangle_count: usize,
     /// More triangles are on their way into the vertex buffers: held while some go there.
     pub(crate) filling: Option<Arc<Mutex<()>>>,
+    /// G-code toolpaths, drawn instead of triangles.
+    pub(crate) paths: Option<GpuPaths>,
+}
+
+/// One extruded line of a toolpath, as the GPU draws it: a box as wide as the line and a layer
+/// high from `from` to `to` (the nozzle's path along its top), in an sRGB colour.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PathSegment {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub color: [u8; 4],
+    /// The layer it belongs to, counted from 0.
+    pub layer: u32,
+}
+
+/// The toolpaths of a G-code file, ready to be drawn.
+#[derive(Debug, Clone, Default)]
+pub struct Toolpaths {
+    /// In print order; the layers are runs of them.
+    pub segments: Vec<PathSegment>,
+    pub layers: Vec<GcodeLayer>,
+    /// Width and height of the extruded lines, in mm.
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Segments in one instance buffer, 64 MiB: well below wgpu's default `max_buffer_size`.
+const PATH_CHUNK: usize = (64 << 20) / size_of::<PathSegment>();
+/// The corners of a toolpath's box: its top and both sides, two triangles each.
+const PATH_CORNERS: u32 = 18;
+
+/// Toolpaths on the GPU: their segments in buffers of [`PATH_CHUNK`], one instance each.
+pub(crate) struct GpuPaths {
+    buffers: Vec<(wgpu::Buffer, u32)>,
+    layers: Vec<GcodeLayer>,
+    width: f32,
+    height: f32,
+}
+
+impl GpuPaths {
+    fn upload(device: &wgpu::Device, paths: &Toolpaths) -> GpuPaths {
+        let buffers = paths
+            .segments
+            .chunks(PATH_CHUNK)
+            .map(|part| (filled_buffer(device, "meshgrove toolpaths", bytemuck::cast_slice(part)), part.len() as u32))
+            .collect();
+        GpuPaths { buffers, layers: paths.layers.clone(), width: paths.width, height: paths.height }
+    }
+
+    fn segments(&self) -> u32 {
+        self.buffers.iter().map(|(_, n)| n).sum()
+    }
+
+    /// How many segments the view shows: those up to the end of its layer.
+    fn shown(&self, layer: Option<u32>) -> u32 {
+        layer.and_then(|l| self.layers.get(l as usize)).map_or(self.segments(), |l| l.end)
+    }
+
+    fn uniform(&self, layer: Option<u32>) -> [f32; 4] {
+        let lit = match layer {
+            Some(l) if (l as usize) + 1 < self.layers.len() => l as f32,
+            _ => -1.0,
+        };
+        [self.width, self.height, lit, 0.0]
+    }
 }
 
 /// The model colour of [`ViewParams::default`] as sRGB bytes: what a mesh with colours of its
@@ -112,7 +186,19 @@ pub(crate) struct Chunk {
 impl GpuMesh {
     /// GPU memory used by the vertex buffers.
     pub fn byte_size(&self) -> usize {
-        self.chunks.iter().map(|c| c.vertices as usize * if c.colors.is_some() { 16 } else { 12 }).sum()
+        let paths = self.paths.as_ref().map_or(0, |p| p.segments() as usize * size_of::<PathSegment>());
+        paths
+            + self.chunks.iter().map(|c| c.vertices as usize * if c.colors.is_some() { 16 } else { 12 }).sum::<usize>()
+    }
+
+    /// The layers of G-code toolpaths, bottom first; none for a mesh.
+    pub fn layers(&self) -> &[GcodeLayer] {
+        self.paths.as_ref().map_or(&[], |p| &p.layers)
+    }
+
+    /// Whether these are G-code toolpaths, not triangles.
+    pub fn is_toolpaths(&self) -> bool {
+        self.paths.is_some()
     }
 
     /// Submits `encoder`, in which this mesh was drawn. Not with the queue itself: between
@@ -217,29 +303,49 @@ struct Pipelines {
     plain: OnceLock<wgpu::RenderPipeline>,
     /// The same with a second vertex buffer of per-vertex colours.
     colored: OnceLock<wgpu::RenderPipeline>,
+    /// G-code toolpaths: one instance of [`PathSegment`] per box.
+    paths: OnceLock<wgpu::RenderPipeline>,
 }
+
+const POSITIONS: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
+    array_stride: 12,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+};
+
+const COLORS: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
+    array_stride: 4,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![1 => Unorm8x4],
+};
+
+const SEGMENTS: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
+    array_stride: size_of::<PathSegment>() as u64,
+    step_mode: wgpu::VertexStepMode::Instance,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Uint32],
+};
 
 impl Pipelines {
     fn plain(&self) -> &wgpu::RenderPipeline {
-        self.plain.get_or_init(|| self.build("meshgrove mesh pipeline", "vs_main", false))
+        self.plain.get_or_init(|| self.build("meshgrove mesh pipeline", "vs_main", &[Some(POSITIONS)]))
     }
 
     fn colored(&self) -> &wgpu::RenderPipeline {
-        self.colored.get_or_init(|| self.build("meshgrove coloured mesh pipeline", "vs_colored", true))
+        self.colored.get_or_init(|| {
+            self.build("meshgrove coloured mesh pipeline", "vs_colored", &[Some(POSITIONS), Some(COLORS)])
+        })
     }
 
-    fn build(&self, label: &str, entry_point: &str, colored: bool) -> wgpu::RenderPipeline {
-        let positions = wgpu::VertexBufferLayout {
-            array_stride: 12,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-        };
-        let colors = wgpu::VertexBufferLayout {
-            array_stride: 4,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![1 => Unorm8x4],
-        };
-        let buffers = [Some(positions), Some(colors)];
+    fn paths(&self) -> &wgpu::RenderPipeline {
+        self.paths.get_or_init(|| self.build("meshgrove toolpath pipeline", "vs_path", &[Some(SEGMENTS)]))
+    }
+
+    fn build(
+        &self,
+        label: &str,
+        entry_point: &str,
+        buffers: &[Option<wgpu::VertexBufferLayout>],
+    ) -> wgpu::RenderPipeline {
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&self.layout),
@@ -247,7 +353,7 @@ impl Pipelines {
                 module: &self.shader,
                 entry_point: Some(entry_point),
                 compilation_options: Default::default(),
-                buffers: if colored { &buffers } else { &buffers[..1] },
+                buffers,
             },
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
@@ -330,6 +436,7 @@ impl Renderer {
                 sample_count,
                 plain: OnceLock::new(),
                 colored: OnceLock::new(),
+                paths: OnceLock::new(),
             })
         };
         let pictures = pipelines(smooth);
@@ -461,7 +568,11 @@ impl Renderer {
     ) {
         let aspect = target.width as f32 / target.height as f32;
         let camera = Camera::fit(bounds, view, aspect);
-        queue.write_buffer(&target.uniforms, 0, bytemuck::bytes_of(&camera.uniforms(view, mesh.origin)));
+        let mut uniforms = camera.uniforms(view, mesh.origin);
+        if let Some(paths) = &mesh.paths {
+            uniforms.path = paths.uniform(view.layer);
+        }
+        queue.write_buffer(&target.uniforms, 0, bytemuck::bytes_of(&uniforms));
 
         let [r, g, b, a] = view.background;
         // Clear values are linear and premultiplied, matching what egui and our PNG export expect.
@@ -497,6 +608,20 @@ impl Renderer {
         });
         let pipelines = if target.samples == self.views.sample_count { &self.views } else { &self.pictures };
         pass.set_bind_group(0, &target.bind_group, &[]);
+        if let Some(paths) = &mesh.paths {
+            // The print up to the view's layer: the segments before that layer's end.
+            pass.set_pipeline(pipelines.paths());
+            let mut left = paths.shown(view.layer);
+            for (buffer, count) in &paths.buffers {
+                let drawn = left.min(*count);
+                if drawn == 0 {
+                    break;
+                }
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..PATH_CORNERS, 0..drawn);
+                left -= drawn;
+            }
+        }
         for chunk in &mesh.chunks {
             pass.set_pipeline(if chunk.colors.is_some() { pipelines.colored() } else { pipelines.plain() });
             pass.set_vertex_buffer(0, chunk.positions.slice(..));
@@ -616,9 +741,13 @@ pub fn upload_mesh(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Mesh) -> O
 /// A mesh made ready for the GPU before there is one: the work [`upload_mesh`] does on the CPU.
 /// A model read while the window and the graphics start is only uploaded once they are there.
 pub struct PreparedMesh {
-    soup: Vec<[f32; 3]>,
-    colors: Option<Vec<[u8; 4]>>,
+    body: Prepared,
     bounds: Aabb,
+}
+
+enum Prepared {
+    Triangles { soup: Vec<[f32; 3]>, colors: Option<Vec<[u8; 4]>> },
+    Paths(Toolpaths),
 }
 
 impl PreparedMesh {
@@ -629,11 +758,38 @@ impl PreparedMesh {
             Cow::Owned(soup) => soup,
             Cow::Borrowed(_) => mesh.positions,
         };
-        Some(PreparedMesh { soup, colors, bounds })
+        Some(PreparedMesh { body: Prepared::Triangles { soup, colors }, bounds })
+    }
+
+    /// G-code toolpaths; None when nothing is extruded.
+    pub fn of_paths(paths: Toolpaths) -> Option<PreparedMesh> {
+        let mut points = paths.segments.iter().flat_map(|s| [Vec3::from(s.from), Vec3::from(s.to)]);
+        let first = points.next()?;
+        let (lo, hi) = points.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        // The boxes reach half a line beyond the path and a layer below it.
+        let (half, height) = (paths.width * 0.5, paths.height);
+        let bounds = Aabb { min: lo - Vec3::new(half, half, height), max: hi + Vec3::new(half, half, 0.0) };
+        Some(PreparedMesh { body: Prepared::Paths(paths), bounds })
     }
 
     pub fn upload(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> GpuMesh {
-        upload_around(device, queue, &self.soup, self.bounds.center(), self.bounds, self.colors.as_deref())
+        match &self.body {
+            Prepared::Triangles { soup, colors } => {
+                upload_around(device, queue, soup, self.bounds.center(), self.bounds, colors.as_deref())
+            }
+            Prepared::Paths(paths) => {
+                let origin = self.bounds.center();
+                GpuMesh {
+                    chunks: Vec::new(),
+                    per_chunk: 0,
+                    origin,
+                    bounds: Aabb { min: self.bounds.min - origin, max: self.bounds.max - origin },
+                    triangle_count: 0,
+                    filling: None,
+                    paths: Some(GpuPaths::upload(device, paths)),
+                }
+            }
+        }
     }
 }
 
@@ -791,6 +947,7 @@ impl Camera {
             fill_dir: fill.extend(0.0).to_array(),
             wire: [view.edges.max(0.0), 0.0, 0.0, 0.0],
             origin: origin.extend(0.0).to_array(),
+            path: [0.0, 0.0, -1.0, 0.0],
         }
     }
 }

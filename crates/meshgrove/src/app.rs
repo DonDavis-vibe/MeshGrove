@@ -626,7 +626,9 @@ impl App {
                     }
                     self.open_preview();
                 }
-                DoubleClick::Slicer if !self.programs.slicers.is_empty() && kind.is_sliceable() => {
+                DoubleClick::Slicer
+                    if !self.programs.slicers.is_empty() && meshgrove_core::formats::opens_in_slicer(&entry.name) =>
+                {
                     self.open_in_slicer(vec![entry.path]);
                 }
                 DoubleClick::Editor if self.editor_for(kind).is_some() => {
