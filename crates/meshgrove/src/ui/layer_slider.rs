@@ -22,6 +22,10 @@ pub struct LayerSlider {
 }
 
 impl LayerSlider {
+    /// How far from the right edge of the view the slider and the label beside its knob reach, for up
+    /// to 99 999 layers: what stands in the top right corner of the view moves left by as much.
+    pub const ROOM: f32 = 180.0;
+
     /// The layer the view draws up to, for [`meshgrove_render::ViewParams::layer`].
     pub fn layer(&self) -> Option<u32> {
         self.shown.map(|l| l as u32)

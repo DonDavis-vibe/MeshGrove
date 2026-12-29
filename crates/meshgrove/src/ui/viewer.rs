@@ -1309,13 +1309,8 @@ impl ModelViewer {
     /// Where the compass stands in a view filling `rect`, while it shows: in the top right
     /// corner, under the row of buttons, in a view of model files large enough for it.
     fn compass_centre(&self, rect: Rect) -> Option<Pos2> {
-        let shown = self.tools
-            && self.painting.is_none()
-            && self.file_view.as_ref().is_some_and(|v| v.options.compass)
-            && rect.width() >= COMPASS_ROOM.x
-            && rect.height() >= COMPASS_ROOM.y;
-        let top = rect.top() + 6.0 + solidcraft_theme::Tokens::get().control_height + 8.0;
-        shown.then(|| pos2(rect.right() - 8.0 - COMPASS_RADIUS, top + COMPASS_RADIUS))
+        let shown = self.tools && self.painting.is_none() && self.file_view.as_ref().is_some_and(|v| v.options.compass);
+        shown.then(|| compass_spot(rect, self.layer_slider_area(rect).is_some())).flatten()
     }
 
     /// Whether `at` is on the compass (its circle or its home button): a click there is the
@@ -1613,6 +1608,15 @@ fn preset_from(axis: &str) -> Option<usize> {
     PRESETS.iter().position(|p| p.label == label)
 }
 
+/// Where the compass stands in a view filling `rect`: in the top right corner under the row of
+/// buttons, left of G-code's layer slider and its label (`slider`), if the view is large enough.
+fn compass_spot(rect: Rect, slider: bool) -> Option<Pos2> {
+    let beside = if slider { LayerSlider::ROOM } else { 0.0 };
+    let room = rect.width() >= COMPASS_ROOM.x + beside && rect.height() >= COMPASS_ROOM.y;
+    let top = rect.top() + 6.0 + solidcraft_theme::Tokens::get().control_height + 8.0;
+    room.then(|| pos2(rect.right() - beside - 8.0 - COMPASS_RADIUS, top + COMPASS_RADIUS))
+}
+
 /// The kit's compass is this large (the radius of its circle, in points)...
 const COMPASS_RADIUS: f32 = 49.5;
 /// ...so it shows in views at least this large.
@@ -1795,6 +1799,30 @@ mod tests {
             assert!(viewer.view.axes().0.dot(towards) > 0.99, "{axis}: {:?}", viewer.view.axes().0);
         }
         assert_eq!(preset_from("w"), None);
+    }
+
+    /// The compass stands left of G-code's layer slider, clear of the label beside its knob
+    /// (seen covering "Layer 200/200" once both were in one view).
+    #[test]
+    fn the_compass_keeps_clear_of_the_layer_slider() {
+        let view = Rect::from_min_size(pos2(0.0, 0.0), vec2(720.0, 650.0));
+        let alone = compass_spot(view, false).unwrap();
+        let beside = compass_spot(view, true).unwrap();
+        assert_eq!(alone.y, beside.y);
+        assert!(beside.x + COMPASS_RADIUS <= view.right() - LayerSlider::ROOM);
+        assert_eq!(compass_spot(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 650.0)), true), None, "no room");
+
+        // The longest label (German, five-digit counts) fits in the room the slider keeps.
+        let ctx = egui::Context::default();
+        let mut width = 0.0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font = egui::FontId::proportional(13.0);
+            let label = ui.painter().layout_no_wrap("Schicht 99999/99999".into(), font, egui::Color32::WHITE);
+            // The knob's track is 18 from the edge, the label 16 left of it, its backing 5 wider.
+            width = 18.0 + 16.0 + label.size().x + 5.0;
+        });
+        output.textures_delta.clear();
+        assert!(width <= LayerSlider::ROOM, "{width}");
     }
 
     /// What the user turned stays while a model grows and once it is whole; another model
