@@ -19,6 +19,7 @@ pub mod grid_editor;
 pub mod icons;
 pub mod import;
 pub mod inbox;
+pub mod layer_slider;
 pub mod layout;
 pub mod loading;
 pub mod menus;

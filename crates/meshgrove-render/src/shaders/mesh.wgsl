@@ -5,6 +5,7 @@
 // them here.
 // Wireframe: every triangle has three vertices of its own, so the number of a vertex
 // says which corner it is, and that is all it takes to find the triangle's edges.
+// G-code toolpaths: one instance per extruded line, a box made in `vs_path`.
 
 struct Uniforms {
     view_proj: mat4x4<f32>,
@@ -14,6 +15,7 @@ struct Uniforms {
     fill_dir: vec4<f32>,
     wire: vec4<f32>,         // x = width of the triangles' edges in pixels, 0 for none
     origin: vec4<f32>,       // xyz = the mesh's centre in its vertex buffers: 0 in the world
+    path: vec4<f32>,         // toolpaths: x = line width, y = layer height, z = lit layer (< 0: none)
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -56,6 +58,56 @@ fn vs_colored(
     out.world = pos - u.origin.xyz;
     out.clip = u.view_proj * vec4<f32>(out.world, 1.0);
     out.color = srgb_to_linear(color.rgb);
+    out.corner = corner_of(index);
+    return out;
+}
+
+struct PathIn {
+    @location(0) start: vec3<f32>,  // the nozzle's path along the top of the line
+    @location(1) end: vec3<f32>,
+    @location(2) color: vec4<f32>,  // sRGB
+    @location(3) layer: u32,
+};
+
+// A toolpath's line as a box: as wide as the line and a layer high, its top along the nozzle's
+// path. 18 corners make its top and both sides, two triangles each; its ends reach half a width
+// further, so that the boxes at a turn overlap instead of leaving a notch. Each corner is
+// (along: 0 at `start`, 1 at `end`; across: -1 left, 1 right; up: 0 bottom, 1 top).
+@vertex
+fn vs_path(@builtin(vertex_index) index: u32, p: PathIn) -> VsOut {
+    var corners = array<vec3<f32>, 18>(
+        vec3<f32>(0.0, -1.0, 1.0), vec3<f32>(1.0, -1.0, 1.0), vec3<f32>(1.0, 1.0, 1.0),
+        vec3<f32>(0.0, -1.0, 1.0), vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(0.0, 1.0, 1.0),
+        vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(1.0, -1.0, 0.0), vec3<f32>(1.0, -1.0, 1.0),
+        vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(1.0, -1.0, 1.0), vec3<f32>(0.0, -1.0, 1.0),
+        vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 1.0, 0.0), vec3<f32>(1.0, 1.0, 1.0),
+        vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(0.0, 1.0, 1.0),
+    );
+    let c = corners[index];
+    let half = u.path.x * 0.5;
+    let flat = p.end.xy - p.start.xy;
+    let run = length(flat);
+    var along = vec2<f32>(1.0, 0.0);
+    if run > 1e-6 {
+        along = flat / run;
+    }
+    let across = vec2<f32>(-along.y, along.x);
+    let top = mix(p.start, p.end, c.x);
+    let side = along * ((c.x * 2.0 - 1.0) * half) + across * (c.y * half);
+    var out: VsOut;
+    out.world = top + vec3<f32>(side, (c.z - 1.0) * u.path.y) - u.origin.xyz;
+    out.clip = u.view_proj * vec4<f32>(out.world, 1.0);
+    // Each line a shade darker at its foot, so that the layers show on the walls.
+    var color = srgb_to_linear(p.color.rgb) * mix(0.72, 1.0, c.z);
+    // The lit layer stands out from those below it, in any filament colour.
+    if u.path.z >= 0.0 {
+        if f32(p.layer) < u.path.z {
+            color = color * 0.5;
+        } else {
+            color = mix(color, vec3<f32>(1.0), 0.3);
+        }
+    }
+    out.color = color;
     out.corner = corner_of(index);
     return out;
 }

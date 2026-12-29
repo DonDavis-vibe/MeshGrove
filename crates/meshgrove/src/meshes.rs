@@ -9,13 +9,21 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, unbounded};
 use meshgrove_core::Kind;
-use meshgrove_core::loaders::{self, stl::BinaryStl, threemf};
-use meshgrove_render::{BlockSender, GpuMesh, PreparedMesh};
+use meshgrove_core::loaders::gcode::{Gcode, GcodeFacts};
+use meshgrove_core::loaders::{self, gcode_3mf, stl::BinaryStl, threemf};
+use meshgrove_render::{BlockSender, GpuMesh, PathSegment, PreparedMesh, Toolpaths};
 
 use crate::stl_load::StlLoad;
 
-/// Kinds the viewer and turntable can show.
+/// Kinds the 3D views show (the preview pane, the large preview, model windows): models, and
+/// G-code as its toolpaths.
 pub fn viewable(kind: Kind) -> bool {
+    kind.is_model() || kind == Kind::Gcode
+}
+
+/// Kinds whose tiles turn while the pointer is on them: models. G-code tiles keep the slicer's
+/// picture.
+pub fn turntable(kind: Kind) -> bool {
     kind.is_model()
 }
 
@@ -42,8 +50,10 @@ pub struct ModelInfo {
     /// The build plate this mesh shows, for multi-plate slicer projects.
     pub plate: Option<usize>,
     pub plate_count: usize,
-    /// Filaments the shown plate prints with (slicer projects).
+    /// Filaments the shown plate prints with (slicer projects, G-code).
     pub filaments: Vec<threemf::Filament>,
+    /// What the G-code (of the shown plate) says about the print.
+    pub gcode: Option<Box<GcodeFacts>>,
 }
 
 impl ModelInfo {
@@ -59,6 +69,7 @@ impl ModelInfo {
             plate: None,
             plate_count: 0,
             filaments: Vec::new(),
+            gcode: None,
         }
     }
 }
@@ -147,6 +158,11 @@ fn read_aside(path: PathBuf, kind: Kind) -> Receiver<(Read, u128)> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     let spawned = std::thread::Builder::new().name("mesh-head-start".into()).spawn(move || {
         let began = Instant::now();
+        if kind == Kind::Gcode {
+            let read = read_toolpaths(&path, None);
+            let _ = tx.send((read, began.elapsed().as_millis()));
+            return;
+        }
         let read = read(&path, kind, None);
         let read_ms = began.elapsed().as_millis();
         let _ = tx.send((read.and_then(|(mesh, info)| prepare(mesh, info)), read_ms));
@@ -313,9 +329,15 @@ fn load(
     if let Some(stl) = stl_in_parts(path, kind) {
         return finish_stl(stl, path, sender, began, show);
     }
-    let (mesh, info) = read(path, kind, plate)?;
-    let read_ms = began.elapsed().as_millis();
-    let (prepared, info) = prepare(mesh, info)?;
+    let (prepared, info, read_ms) = if kind == Kind::Gcode {
+        let (prepared, info) = read_toolpaths(path, plate)?;
+        (prepared, info, began.elapsed().as_millis())
+    } else {
+        let (mesh, info) = read(path, kind, plate)?;
+        let read_ms = began.elapsed().as_millis();
+        let (prepared, info) = prepare(mesh, info)?;
+        (prepared, info, read_ms)
+    };
     let loaded = upload(&prepared, info, gpu);
     log_loaded(path, &loaded, read_ms, began);
     Ok(loaded)
@@ -355,9 +377,13 @@ fn finish_stl(
 /// How long a model took: reading its file, and all of it from the request until it is on the
 /// GPU (a head start waits for the GPU in between).
 fn log_loaded(path: &Path, loaded: &Loaded, read_ms: u128, began: Instant) {
-    let (name, triangles) = (meshgrove_core::listing::file_name(path), loaded.info.triangles);
+    let name = meshgrove_core::listing::file_name(path);
+    let what = match loaded.mesh.layers() {
+        [] => format!("{} triangles", loaded.info.triangles),
+        layers => format!("{} toolpath segments in {} layers", layers[layers.len() - 1].end, layers.len()),
+    };
     let all = began.elapsed().as_millis();
-    log::info!("loaded {name}: {triangles} triangles, read in {read_ms} ms, ready after {all} ms");
+    log::info!("loaded {name}: {what}, read in {read_ms} ms, ready after {all} ms");
 }
 
 /// The model's triangles on the CPU (for measuring), as a soup in the same recentred
@@ -377,13 +403,7 @@ fn read(path: &Path, kind: Kind, plate: Option<usize>) -> Result<(meshgrove_core
     let (mesh, info) = match kind {
         Kind::ThreeMf => {
             let model = threemf::parse_plate(&bytes, plate).map_err(|e| e.to_string())?;
-            let plates = threemf::plate_images(&bytes)
-                .into_iter()
-                .map(|(n, img)| {
-                    let size = [img.width() as usize, img.height() as usize];
-                    (n, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
-                })
-                .collect();
+            let plates = plate_pictures(&bytes, |_| true);
             let info = ModelInfo {
                 triangles: model.triangles,
                 size_mm: glam::Vec3::ZERO,
@@ -394,6 +414,7 @@ fn read(path: &Path, kind: Kind, plate: Option<usize>) -> Result<(meshgrove_core
                 plate: model.plate,
                 plate_count: model.plates.len(),
                 filaments: model.filaments,
+                gcode: None,
             };
             (model.mesh, info)
         }
@@ -404,6 +425,99 @@ fn read(path: &Path, kind: Kind, plate: Option<usize>) -> Result<(meshgrove_core
         }
     };
     Ok((mesh, info))
+}
+
+/// The plate pictures of a 3MF package (`Metadata/plate_N.png`) of the plates `keep` wants.
+fn plate_pictures(bytes: &[u8], keep: impl Fn(usize) -> bool) -> Vec<(usize, egui::ColorImage)> {
+    threemf::plate_images(bytes)
+        .into_iter()
+        .filter(|(n, _)| keep(*n))
+        .map(|(n, img)| {
+            let size = [img.width() as usize, img.height() as usize];
+            (n, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
+        })
+        .collect()
+}
+
+/// A G-code file's toolpaths, made ready to upload, and its facts. Of a sliced project
+/// (`.gcode.3mf`) those of plate `plate` (the first when it is `None`), with the pictures of the
+/// plates that hold G-code.
+fn read_toolpaths(path: &Path, plate: Option<usize>) -> Read {
+    let bytes = meshgrove_core::archive::read(path).map_err(|e| e.to_string())?;
+    let (gcode, mut info) = if gcode_3mf::is_package(&bytes) {
+        let plate = gcode_3mf::read_plate(&bytes, plate).map_err(|e| e.to_string())?;
+        let meta = threemf::metadata(&bytes).unwrap_or_default();
+        // The program that wrote the project is the slicer, which the G-code names.
+        let info = ModelInfo {
+            title: meta.title,
+            designer: meta.designer,
+            plates: plate_pictures(&bytes, |n| plate.plates.contains(&n)),
+            plate: Some(plate.number),
+            plate_count: plate.plates.len(),
+            ..ModelInfo::plain()
+        };
+        (plate.gcode, info)
+    } else {
+        (loaders::gcode::parse(&bytes), ModelInfo::plain())
+    };
+    drop(bytes);
+    info.size_mm = gcode.size_mm().map(glam::Vec3::from).unwrap_or_default();
+    info.filaments = filaments(&gcode);
+    let paths = toolpaths(&gcode);
+    info.gcode = Some(Box::new(gcode.facts));
+    let prepared = PreparedMesh::of_paths(paths).ok_or_else(|| t!("error.no_toolpaths").into_owned())?;
+    Ok((prepared, info))
+}
+
+/// Grey for toolpaths whose filament has no colour in the G-code (as their thumbnails).
+const TOOLPATH_GREY: [u8; 3] = [204, 209, 217];
+
+/// The G-code's extruded lines as the GPU draws them: each in the colour of its filament,
+/// as wide as the nozzle's lines and a layer high.
+fn toolpaths(gcode: &Gcode) -> Toolpaths {
+    // Black filament stays a dark grey, so that its lines show their shape.
+    let color = |tool: u8| {
+        let [r, g, b] = gcode.colors.get(usize::from(tool)).copied().unwrap_or(TOOLPATH_GREY).map(|c| c.max(40));
+        [r, g, b, 255]
+    };
+    let mut segments = Vec::with_capacity(gcode.paths.len());
+    let mut layer = 0;
+    for (i, (&[from, to], &tool)) in gcode.paths.iter().zip(&gcode.tools).enumerate() {
+        while gcode.layers.get(layer).is_some_and(|l| i >= l.end as usize) {
+            layer += 1;
+        }
+        segments.push(PathSegment {
+            from: from.to_array(),
+            to: to.to_array(),
+            color: color(tool),
+            layer: layer as u32,
+        });
+    }
+    let facts = &gcode.facts;
+    let height = facts.layer_height.filter(|h| (0.01..=2.0).contains(h)).unwrap_or(0.2);
+    let width = facts.nozzle.filter(|n| (0.05..=3.0).contains(n)).unwrap_or(0.4) * 1.1;
+    Toolpaths { segments, layers: gcode.layers.clone(), width, height }
+}
+
+/// The filaments a G-code file prints with, by slot, when it names their colours.
+fn filaments(gcode: &Gcode) -> Vec<threemf::Filament> {
+    if gcode.colors.is_empty() {
+        return Vec::new();
+    }
+    let mut tools = gcode.tools.clone();
+    tools.sort_unstable();
+    tools.dedup();
+    // The facts name the materials of the filaments that print, in slot order.
+    let materials = &gcode.facts.materials;
+    tools
+        .iter()
+        .enumerate()
+        .map(|(i, &tool)| threemf::Filament {
+            slot: u32::from(tool) + 1,
+            color: gcode.colors.get(usize::from(tool)).copied().unwrap_or(TOOLPATH_GREY),
+            material: materials.get(i).cloned(),
+        })
+        .collect()
 }
 
 /// The work on a read model that needs no GPU: its facts, and its mesh made ready to upload.

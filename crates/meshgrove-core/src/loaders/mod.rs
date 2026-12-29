@@ -1,4 +1,5 @@
 pub mod gcode;
+pub mod gcode_3mf;
 pub mod gltf;
 pub mod image;
 pub mod obj;

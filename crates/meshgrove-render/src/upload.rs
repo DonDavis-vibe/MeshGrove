@@ -286,6 +286,7 @@ impl MeshUpload {
             bounds: Aabb { min: bounds.min - origin, max: bounds.max - origin },
             triangle_count: self.triangles,
             filling: None,
+            paths: None,
         }
     }
 }
@@ -350,15 +351,21 @@ pub fn threads() -> usize {
 
 /// A vertex buffer of colours, which can be written again later.
 fn color_buffer(device: &wgpu::Device, colors: &[[u8; 4]]) -> wgpu::Buffer {
+    filled_buffer(device, "meshgrove mesh colours", bytemuck::cast_slice(colors))
+}
+
+/// A vertex buffer that holds `data` from the start (a multiple of four bytes), which can be
+/// written again later. Nothing is sent to the GPU for it: any thread can make one.
+pub(crate) fn filled_buffer(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
     let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
     let direct = device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("meshgrove mesh colours"),
-        size: size_of_val(colors) as u64,
+        label: Some(label),
+        size: data.len() as u64,
         usage: if direct { usage | wgpu::BufferUsages::MAP_WRITE } else { usage },
         mapped_at_creation: true,
     });
-    let fill = |mut view: wgpu::BufferViewMut| view.copy_from_slice(bytemuck::cast_slice(colors));
+    let fill = |mut view: wgpu::BufferViewMut| view.copy_from_slice(data);
     buffer.slice(..).get_mapped_range_mut().map(fill).expect("mapped at creation");
     buffer.unmap();
     buffer

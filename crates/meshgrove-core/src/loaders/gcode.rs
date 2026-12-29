@@ -40,19 +40,57 @@ pub struct GcodeFacts {
 #[derive(Debug, Default)]
 pub struct Gcode {
     pub facts: GcodeFacts,
-    /// Filament colours (sRGB) the slicer named.
+    /// Filament colours (sRGB) the slicer named, one per filament slot: `T1` prints with the second.
     pub colors: Vec<[u8; 3]>,
     /// Extruded segments in print order.
     pub paths: Vec<[Vec3; 2]>,
+    /// The tool (filament slot, from 0) each of `paths` was printed with.
+    pub tools: Vec<u8>,
+    /// The layers in print order; each path belongs to one.
+    pub layers: Vec<GcodeLayer>,
     /// The largest preview picture embedded in the file.
     pub preview: Option<RgbaImage>,
 }
+
+/// A layer of the print: the paths before `end` belong to it and to the layers before it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GcodeLayer {
+    pub end: u32,
+    /// The height the nozzle prints it at, in mm.
+    pub z: f32,
+}
+
+/// Tools a slicer numbers above this are no filament slots (Bambu's `T255` unloads, `T1000`
+/// is part of its start code).
+const MAX_TOOLS: usize = 64;
 
 impl Gcode {
     /// Size of everything extruded on the layers (the start purge line left out), in mm.
     pub fn size_mm(&self) -> Option<[f32; 3]> {
         let (min, max) = bounds(&self.paths)?;
         Some((max - min).to_array())
+    }
+
+    /// The colours of the filaments the paths are printed with, in slot order; all the slicer
+    /// named when that cannot be told (no paths, or tools it names no colour for).
+    pub fn used_colors(&self) -> Vec<[u8; 3]> {
+        used(&self.colors, &self.tools)
+    }
+}
+
+/// The entries of `list` (one per filament slot) whose tool printed a path; all of them when no
+/// path was printed or a tool has no entry.
+pub(crate) fn used<T: Clone>(list: &[T], tools: &[u8]) -> Vec<T> {
+    let mut printed = [false; MAX_TOOLS];
+    for &tool in tools {
+        printed[usize::from(tool)] = true;
+    }
+    let highest = printed.iter().rposition(|&p| p);
+    match highest {
+        Some(highest) if highest < list.len() => {
+            list.iter().zip(printed).filter(|(_, p)| *p).map(|(item, _)| item.clone()).collect()
+        }
+        _ => list.to_vec(),
     }
 }
 
@@ -63,8 +101,16 @@ enum PictureFormat {
     Qoi,
 }
 
-/// Reads facts, colours, the extruded paths and the largest embedded picture.
+/// Reads facts, colours, the extruded paths and the largest embedded picture. The materials are
+/// those of the filaments the paths are printed with.
 pub fn parse(bytes: &[u8]) -> Gcode {
+    let mut gcode = parse_all_materials(bytes);
+    gcode.facts.materials = used(&gcode.facts.materials, &gcode.tools);
+    gcode
+}
+
+/// As [`parse`], with the materials of all the filament slots the slicer named.
+pub(crate) fn parse_all_materials(bytes: &[u8]) -> Gcode {
     let mut out = Gcode::default();
     let mut machine = Machine::default();
     // Embedded pictures: the one being read, and the largest finished one.
@@ -74,7 +120,7 @@ pub fn parse(bytes: &[u8]) -> Gcode {
     let mut printer_profile = None;
     // What is extruded before the first layer starts is the start G-code's purge line at the
     // bed's edge, not part of the print; kept only if the slicer marks no layers at all.
-    let mut start_paths = Vec::new();
+    let (mut start_paths, mut start_tools) = (Vec::new(), Vec::new());
     let mut in_layers = false;
     for raw in bytes.split(|&b| b == b'\n') {
         let line = trim_ascii(raw);
@@ -99,14 +145,29 @@ pub fn parse(bytes: &[u8]) -> Gcode {
                 reading = Some((start.0, start.1, String::new()));
                 continue;
             }
-            in_layers |= text == "LAYER_CHANGE" || text == "CHANGE_LAYER" || text.starts_with("LAYER:");
+            if text == "LAYER_CHANGE" || text == "CHANGE_LAYER" || text.starts_with("LAYER:") {
+                if in_layers {
+                    close_layer(&out.paths, &mut out.layers);
+                }
+                in_layers = true;
+            }
             comment(text, &mut out, &mut cura_seconds, &mut printer_profile);
         } else {
-            machine.command(line, if in_layers { &mut out.paths } else { &mut start_paths });
+            let (paths, tools) =
+                if in_layers { (&mut out.paths, &mut out.tools) } else { (&mut start_paths, &mut start_tools) };
+            machine.command(line, paths);
+            tools.resize(paths.len(), machine.tool);
         }
     }
-    if !in_layers {
-        out.paths = start_paths;
+    if in_layers {
+        close_layer(&out.paths, &mut out.layers);
+        // A slicer that writes no count of its layers still marks them.
+        if out.facts.layers.is_none_or(|n| n == 0) {
+            out.facts.layers = Some(out.layers.len() as u32);
+        }
+    } else {
+        (out.paths, out.tools) = (start_paths, start_tools);
+        out.layers = layers_by_height(&out.paths);
     }
     if out.facts.print_time.is_none() {
         out.facts.print_time = cura_seconds.map(duration);
@@ -116,6 +177,37 @@ pub fn parse(bytes: &[u8]) -> Gcode {
     }
     out.preview = best.and_then(|(_, format, data)| decode_picture(format, &data));
     out
+}
+
+/// Ends the layer the paths since the last one belong to; a marker with nothing printed after it
+/// (a layer of travel moves only) makes none.
+fn close_layer(paths: &[[Vec3; 2]], layers: &mut Vec<GcodeLayer>) {
+    let start = layers.last().map_or(0, |l| l.end as usize);
+    if paths.len() > start {
+        let z = paths[start..].iter().map(|[_, b]| b.z).fold(f32::MIN, f32::max);
+        layers.push(GcodeLayer { end: paths.len() as u32, z });
+    }
+}
+
+/// Layers of a file whose slicer marks none: a new one wherever the nozzle prints at another
+/// height.
+fn layers_by_height(paths: &[[Vec3; 2]]) -> Vec<GcodeLayer> {
+    let mut layers = Vec::new();
+    let mut height: Option<f32> = None;
+    for (i, [_, b]) in paths.iter().enumerate() {
+        match height {
+            Some(z) if (b.z - z).abs() > 1e-3 => {
+                layers.push(GcodeLayer { end: i as u32, z });
+                height = Some(b.z);
+            }
+            Some(_) => {}
+            None => height = Some(b.z),
+        }
+    }
+    if let Some(z) = height {
+        layers.push(GcodeLayer { end: paths.len() as u32, z });
+    }
+    layers
 }
 
 /// "thumbnail begin 300x300 12345", "thumbnail_JPG begin …", "thumbnail_QOI begin …":
@@ -161,6 +253,16 @@ fn comment(text: &str, out: &mut Gcode, cura_seconds: &mut Option<u64>, printer_
         facts.print_time = Some(value.to_owned());
         return;
     }
+    // Bambu Studio names itself and its version alone: "BambuStudio 01.10.01.50".
+    if facts.slicer.is_none()
+        && let Some((name, version)) = text.split_once(' ')
+        && name.ends_with("Studio")
+        && version.starts_with(|c: char| c.is_ascii_digit())
+        && !version.contains(' ')
+    {
+        facts.slicer = Some(text.to_owned());
+        return;
+    }
     let Some((key, value)) = text.split_once(" = ").or_else(|| text.split_once(':')) else { return };
     let (key, value) = (key.trim().to_ascii_lowercase(), value.trim());
     let number = |v: &str| v.split([',', ';']).filter_map(|n| n.trim().parse::<f32>().ok()).sum::<f32>();
@@ -169,9 +271,9 @@ fn comment(text: &str, out: &mut Gcode, cura_seconds: &mut Option<u64>, printer_
             facts.print_time = Some(value.to_owned());
         }
         "time" => *cura_seconds = value.parse().ok(),
-        "total filament used [g]" => facts.filament_g = Some(number(value)),
+        "total filament used [g]" | "total filament weight [g]" => facts.filament_g = Some(number(value)),
         "filament used [g]" if facts.filament_g.is_none() => facts.filament_g = Some(number(value)),
-        "filament used [mm]" => facts.filament_m = Some(number(value) / 1000.0),
+        "filament used [mm]" | "total filament length [mm]" => facts.filament_m = Some(number(value) / 1000.0),
         // Cura: "Filament used: 1.23456m"
         "filament used" => facts.filament_m = Some(number(value.trim_end_matches('m'))),
         "filament_type" => {
@@ -200,7 +302,7 @@ fn hex_color(s: &str) -> Option<[u8; 3]> {
 }
 
 /// "1h 2m 3s" from seconds.
-fn duration(seconds: u64) -> String {
+pub(crate) fn duration(seconds: u64) -> String {
     let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if h > 0 { format!("{h}h {m}m {s}s") } else { format!("{m}m {s}s") }
 }
@@ -243,13 +345,15 @@ pub fn print_seconds(text: &str) -> Option<u32> {
     any.then_some(total)
 }
 
-/// Just enough of a printer to follow the nozzle: positions, absolute/relative modes, arcs.
+/// Just enough of a printer to follow the nozzle: positions, absolute/relative modes, arcs,
+/// and the tool that prints.
 #[derive(Default)]
 struct Machine {
     pos: Vec3,
     e: f32,
     relative: bool,
     relative_e: bool,
+    tool: u8,
 }
 
 impl Machine {
@@ -279,6 +383,12 @@ impl Machine {
             b"G91" => {
                 self.relative = true;
                 self.relative_e = true;
+            }
+            [b'T', number @ ..] => {
+                let tool = std::str::from_utf8(number).ok().and_then(|n| n.parse::<usize>().ok());
+                if let Some(tool) = tool.filter(|&t| t < MAX_TOOLS) {
+                    self.tool = tool as u8;
+                }
             }
             b"M82" => self.relative_e = false,
             b"M83" => self.relative_e = true,
@@ -356,9 +466,10 @@ fn bounds(paths: &[[Vec3; 2]]) -> Option<(Vec3, Vec3)> {
     Some(points.fold((first, first), |(lo, hi), p| (lo.min(*p), hi.max(*p))))
 }
 
-/// The extruded paths seen from the front-left and above, shaded by height (lower is darker),
-/// on a transparent `size` × `size` picture.
-pub fn render_paths(paths: &[[Vec3; 2]], color: [u8; 3], size: u32) -> Option<RgbaImage> {
+/// The extruded paths seen from the front-left and above, each in the colour `color_of` gives
+/// for its index (its filament's), shaded by height (lower is darker), on a transparent
+/// `size` × `size` picture.
+pub fn render_paths(paths: &[[Vec3; 2]], color_of: impl Fn(usize) -> [u8; 3], size: u32) -> Option<RgbaImage> {
     const SUPER: u32 = 2;
     let (lo, hi) = bounds(paths)?;
     let (az, el) = (45f32.to_radians(), 35f32.to_radians());
@@ -389,7 +500,8 @@ pub fn render_paths(paths: &[[Vec3; 2]], color: [u8; 3], size: u32) -> Option<Rg
     let offset = glam::Vec2::splat(big as f32 / 2.0) - (pmin + pmax) / 2.0 * scale;
     let height = (hi.z - lo.z).max(1e-3);
     let mut image = RgbaImage::new(big, big);
-    for &[a, b] in paths {
+    for (i, &[a, b]) in paths.iter().enumerate() {
+        let color = color_of(i);
         let shade = 0.42 + 0.58 * (((a.z + b.z) / 2.0 - lo.z) / height);
         // Lines across the view a little lighter than lines along it, for some texture.
         let direction = (b - a).truncate().normalize_or_zero();
@@ -491,10 +603,18 @@ G2 X15 Y5 I5 J0 E1.0
         let [x, y, z] = g.size_mm().unwrap();
         assert_eq!((x, z), (20.0, 0.2));
         assert!((y - 10.0).abs() < 1e-4, "the arc stays inside the square ({y})");
-        let picture = render_paths(&g.paths, g.colors[0], 64).unwrap();
+        let picture = render_paths(&g.paths, |_| g.colors[0], 64).unwrap();
         assert_eq!(picture.dimensions(), (64, 64));
         assert!(picture.pixels().any(|p| p[3] > 0), "something is drawn");
         assert_eq!(picture.get_pixel(0, 0)[3], 0, "transparent around it");
+    }
+
+    #[test]
+    fn the_drawn_paths_take_the_colour_of_their_filament() {
+        let paths = [[Vec3::ZERO, Vec3::new(20.0, 0.0, 0.0)], [Vec3::new(0.0, 0.0, 5.0), Vec3::new(20.0, 0.0, 5.0)]];
+        let picture = render_paths(&paths, |i| if i == 0 { [255, 0, 0] } else { [0, 0, 255] }, 64).unwrap();
+        let has = |red: bool| picture.pixels().any(|p| p[3] > 0 && if red { p[0] > p[2] } else { p[2] > p[0] });
+        assert!(has(true) && has(false), "both lines in their own colours");
     }
 
     #[test]
@@ -548,6 +668,72 @@ G1 X0 Y10 E2.0
         let g = parse(gcode.as_bytes());
         assert_eq!(g.preview.as_ref().map(|p| p.dimensions()), Some((48, 48)));
         assert_eq!(g.facts, GcodeFacts::default(), "picture data is not mistaken for facts");
+    }
+
+    #[test]
+    fn layers_follow_the_slicers_marks_and_tools_their_changes() {
+        let orca = "; generated by OrcaSlicer 2.3.1
+; filament_colour = #FF0000;#00FF00;#0000FF
+; filament_type = PLA;PETG;TPU
+G90
+M83
+T0
+G1 X0 Y0 Z0.3
+G1 X50 Y0 E5 ; purge line, before the first layer
+;LAYER_CHANGE
+;Z:0.2
+G1 Z0.2
+G1 X10 Y0 E1
+G1 X10 Y10 E1
+;LAYER_CHANGE
+;Z:0.4
+G1 Z0.4
+;LAYER_CHANGE
+;Z:0.6
+G1 Z0.6
+T1000
+T2
+G1 X0 Y10 E1
+G1 X0 Y0 E1
+";
+        let g = parse(orca.as_bytes());
+        assert_eq!(g.paths.len(), 4);
+        assert_eq!(g.tools, [0, 0, 2, 2], "T1000 is no filament slot");
+        assert_eq!(
+            g.layers,
+            [GcodeLayer { end: 2, z: 0.2 }, GcodeLayer { end: 4, z: 0.6 }],
+            "a layer with travel moves only makes none"
+        );
+        assert_eq!(g.used_colors(), [[255, 0, 0], [0, 0, 255]]);
+        assert_eq!(g.facts.materials, ["PLA", "TPU"], "only the filaments that print");
+        assert_eq!(parse_all_materials(orca.as_bytes()).facts.materials, ["PLA", "PETG", "TPU"]);
+        assert_eq!(g.facts.layers, Some(2), "counted where the header has no count");
+
+        // Cura numbers its layers; a tool it names no colour for keeps all colours.
+        let cura = ";FLAVOR:Marlin\n;LAYER_COUNT:2\n;LAYER:0\nG1 X0 Y0 Z0.3\nG1 X5 Y0 E1\n;LAYER:1\nG1 Z0.5\nT1\nG1 X5 Y5 E2\n";
+        let g = parse(cura.as_bytes());
+        assert_eq!(g.layers, [GcodeLayer { end: 1, z: 0.3 }, GcodeLayer { end: 2, z: 0.5 }]);
+        assert_eq!(g.tools, [0, 1]);
+        let named = format!("; filament_colour = #FFFFFF\n{cura}");
+        assert_eq!(parse(named.as_bytes()).used_colors(), [[255, 255, 255]], "T1 has no colour of its own");
+    }
+
+    #[test]
+    fn layers_come_from_the_height_when_the_slicer_marks_none() {
+        let plain = "G90\nM82\nG92 E0\nG1 X0 Y0 Z0.2\nG1 X10 Y0 E1\nG1 X10 Y10 E2\nG1 Z0.6 ; hop\nG1 Z0.4\nG1 X0 Y10 E3\nG1 X0 Y0 Z0.6 E4\n";
+        let g = parse(plain.as_bytes());
+        let layers: Vec<(u32, f32)> = g.layers.iter().map(|l| (l.end, l.z)).collect();
+        assert_eq!(layers, [(2, 0.2), (3, 0.4), (4, 0.6)], "the hop prints nothing");
+        assert!(parse(b"; nothing printed\n").layers.is_empty());
+    }
+
+    #[test]
+    fn bambu_studio_names_itself_and_weighs_the_filament() {
+        let bambu = "; HEADER_BLOCK_START\n; BambuStudio 01.10.01.50\n; total filament length [mm] : 3034.04\n\
+                     ; total filament weight [g] : 8.96\n; HEADER_BLOCK_END\n; Fill the bed: 2 parts\n";
+        let f = parse(bambu.as_bytes()).facts;
+        assert_eq!(f.slicer.as_deref(), Some("BambuStudio 01.10.01.50"));
+        assert_eq!((f.filament_g, f.filament_m), (Some(8.96), Some(3.03404)));
     }
 
     #[test]

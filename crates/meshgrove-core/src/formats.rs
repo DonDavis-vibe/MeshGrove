@@ -14,7 +14,8 @@ pub enum Kind {
     Archive,
     Image,
     Pdf,
-    /// Sliced print job (`.gcode`, `.gco`, `.g`).
+    /// Sliced print job (`.gcode`, `.gco`, `.g`), also a sliced project of Bambu Studio or
+    /// OrcaSlicer (`.gcode.3mf`): a 3MF package with the G-code of its plates.
     Gcode,
     /// Readmes, licences and notes: `.txt`, `.md`, `.markdown`, `.nfo`, and `README`,
     /// `LICENSE` or `COPYING` without an extension.
@@ -35,6 +36,9 @@ impl Kind {
         let lower = name.to_ascii_lowercase();
         if lower.ends_with(".tar.gz") || lower.ends_with(".tar.xz") || lower.ends_with(".tar.bz2") {
             return Kind::Archive;
+        }
+        if is_sliced_project(&lower) {
+            return Kind::Gcode;
         }
         let Some((_, ext)) = lower.rsplit_once('.') else {
             return match lower.as_str() {
@@ -113,6 +117,17 @@ impl Kind {
     }
 }
 
+/// A sliced project of Bambu Studio or OrcaSlicer (`.gcode.3mf`), by its name.
+pub fn is_sliced_project(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".gcode.3mf")
+}
+
+/// Whether the slicers open the file `name`: the models they slice, and the sliced projects they
+/// wrote themselves (Bambu Studio and OrcaSlicer show those ready to print).
+pub fn opens_in_slicer(name: &str) -> bool {
+    Kind::from_file_name(name).is_sliceable() || is_sliced_project(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +148,10 @@ mod tests {
         assert_eq!(Kind::from_file_name("part.obj"), Kind::Obj);
         assert_eq!(Kind::from_file_name("Deckel_PLA_1h7m.gcode"), Kind::Gcode);
         assert_eq!(Kind::from_file_name("plate.GCO"), Kind::Gcode);
+        assert_eq!(Kind::from_file_name("Turm_plate_1.gcode.3mf"), Kind::Gcode);
+        assert_eq!(Kind::from_file_name("Turm.GCODE.3MF"), Kind::Gcode);
+        assert!(opens_in_slicer("Turm.gcode.3mf") && opens_in_slicer("rose.stl"));
+        assert!(!opens_in_slicer("rose.gcode") && !opens_in_slicer("scan.ply"));
         assert_eq!(Kind::from_file_name("README"), Kind::Text);
         assert_eq!(Kind::from_file_name("License"), Kind::Text);
         assert_eq!(Kind::from_file_name("README.md"), Kind::Text);

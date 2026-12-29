@@ -85,27 +85,29 @@ pub fn make(
             };
             Ok(Thumbnail { image: image.map_err(bad)?, meta: ThumbMeta::default() })
         }
+        Kind::Gcode if loaders::gcode_3mf::is_package(bytes) => {
+            // A sliced project: the slicer's plate picture, the facts of all its plates.
+            let picture = loaders::threemf::embedded_thumbnail(bytes, size);
+            match loaders::gcode_3mf::read(bytes) {
+                Ok(project) => gcode_thumbnail(project.first.gcode, project.colors, picture, bytes, size),
+                // A project without G-code after all: its picture alone.
+                Err(e) => match picture {
+                    Some(image) => {
+                        let meta = ThumbMeta {
+                            content_hash: Some(dedupe::content_hash(bytes)),
+                            embedded: true,
+                            ..ThumbMeta::default()
+                        };
+                        Ok(Thumbnail { image, meta })
+                    }
+                    None => Err(bad(e)),
+                },
+            }
+        }
         Kind::Gcode => {
-            // The slicer's own preview if it stored one, else the extruded paths drawn on the CPU.
-            let mut gcode = loaders::gcode::parse(bytes);
-            let preview = gcode.preview.take().filter(|p| !loaders::threemf::is_blank(p));
-            let meta = ThumbMeta {
-                size_mm: gcode.size_mm(),
-                content_hash: (!bytes.is_empty()).then(|| dedupe::content_hash(bytes)),
-                embedded: preview.is_some(),
-                filaments: gcode.colors.clone(),
-                gcode: Some(Box::new(gcode.facts)),
-                ..ThumbMeta::default()
-            };
-            let image = match preview {
-                Some(p) => loaders::threemf::fit(p, size),
-                None => {
-                    let color = gcode.colors.first().copied().unwrap_or(GCODE_GREY);
-                    loaders::gcode::render_paths(&gcode.paths, color, size)
-                        .ok_or_else(|| ThumbError::Permanent("no extruded paths and no preview picture".into()))?
-                }
-            };
-            Ok(Thumbnail { image, meta })
+            let gcode = loaders::gcode::parse(bytes);
+            let colors = gcode.used_colors();
+            gcode_thumbnail(gcode, colors, None, bytes, size)
         }
         Kind::Text => {
             let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
@@ -120,6 +122,43 @@ pub fn make(
         }
         other => Err(ThumbError::Permanent(format!("no thumbnail support for {other:?}"))),
     }
+}
+
+/// A G-code file's thumbnail: `picture` (a sliced project's plate picture) or the preview the
+/// slicer embedded in the G-code, else the extruded paths drawn on the CPU; `colors` are the
+/// filaments it prints with.
+fn gcode_thumbnail(
+    mut gcode: loaders::gcode::Gcode,
+    colors: Vec<[u8; 3]>,
+    picture: Option<RgbaImage>,
+    bytes: &[u8],
+    size: u32,
+) -> Result<Thumbnail, ThumbError> {
+    let embedded = picture.or_else(|| {
+        let preview = gcode.preview.take().filter(|p| !loaders::threemf::is_blank(p));
+        preview.map(|p| loaders::threemf::fit(p, size))
+    });
+    let image = match embedded.clone() {
+        Some(picture) => picture,
+        None => {
+            // Each line in its filament's colour; one the file names no colour for in the first.
+            let fallback = colors.first().copied().unwrap_or(GCODE_GREY);
+            let color_of = |i: usize| {
+                gcode.tools.get(i).and_then(|&t| gcode.colors.get(usize::from(t))).copied().unwrap_or(fallback)
+            };
+            loaders::gcode::render_paths(&gcode.paths, color_of, size)
+                .ok_or_else(|| ThumbError::Permanent("no extruded paths and no preview picture".into()))?
+        }
+    };
+    let meta = ThumbMeta {
+        size_mm: gcode.size_mm(),
+        content_hash: (!bytes.is_empty()).then(|| dedupe::content_hash(bytes)),
+        embedded: embedded.is_some(),
+        filaments: colors,
+        gcode: Some(Box::new(gcode.facts)),
+        ..ThumbMeta::default()
+    };
+    Ok(Thumbnail { image, meta })
 }
 
 fn mesh_meta(kind: Kind, mesh: &Mesh, bytes: &[u8]) -> ThumbMeta {
@@ -192,5 +231,31 @@ mod tests {
         assert_eq!(thumb.meta.gcode.unwrap().slicer.as_deref(), Some("OrcaSlicer 2.3.1"));
         let empty = make(Path::new("/x/b.gcode"), Kind::Gcode, b"; nothing\n", 64, |_| unreachable!());
         assert!(matches!(empty, Err(ThumbError::Permanent(_))));
+    }
+
+    #[test]
+    fn a_sliced_project_shows_its_plate_and_tells_its_gcode() {
+        use crate::loaders::gcode_3mf::tests_support::project;
+        let plate = |time: &str| {
+            format!(
+                "; BambuStudio 01.10.01.50\n; total estimated time: {time}\n; total filament weight [g] : 4\n\
+                 M83\n; CHANGE_LAYER\nG1 X0 Y0 Z0.2\nG1 X30 Y0 E1\nG1 X30 Y12 E1\n; filament_colour = #00AA00\n"
+            )
+        };
+        let settings = r#"{"printer_model": "Bambu Lab A1 mini"}"#;
+        let bytes = project(&[(1, &plate("40m 0s")), (2, &plate("20m 0s"))], settings);
+        let path = Path::new("/x/Turm.gcode.3mf");
+        let thumb = make(path, Kind::Gcode, &bytes, 64, |_| unreachable!()).unwrap();
+        assert!(thumb.meta.embedded, "the slicer's plate picture");
+        assert_eq!(thumb.image.dimensions(), (32, 32));
+        let facts = thumb.meta.gcode.unwrap();
+        assert_eq!(facts.print_time.as_deref(), Some("1h 0m 0s"), "both plates");
+        assert_eq!((facts.filament_g, facts.printer.as_deref()), (Some(8.0), Some("Bambu Lab A1 mini")));
+        assert_eq!(thumb.meta.size_mm, Some([30.0, 12.0, 0.0]));
+        assert_eq!(thumb.meta.filaments, [[0, 170, 0]]);
+
+        // Named so, with neither G-code nor a picture in it.
+        let bare = make(path, Kind::Gcode, &project(&[], settings), 64, |_| unreachable!());
+        assert!(matches!(bare, Err(ThumbError::Permanent(_))));
     }
 }

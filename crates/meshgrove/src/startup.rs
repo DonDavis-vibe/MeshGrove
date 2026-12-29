@@ -600,7 +600,8 @@ impl Programs {
     /// tell the user, and the models it took (none if it could not be started).
     pub fn open_in_slicer(&self, files: Vec<PathBuf>, index: usize) -> Option<(String, Vec<PathBuf>)> {
         let slicer = self.slicers.get(index)?;
-        let models: Vec<PathBuf> = files.into_iter().filter(|p| kind_of(p).is_sliceable()).collect();
+        let models: Vec<PathBuf> =
+            files.into_iter().filter(|p| meshgrove_core::formats::opens_in_slicer(&listing::file_name(p))).collect();
         if models.is_empty() {
             return None;
         }

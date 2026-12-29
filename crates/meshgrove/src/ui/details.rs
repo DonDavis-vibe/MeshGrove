@@ -159,13 +159,19 @@ pub fn preview(ui: &mut Ui, cx: DetailsContext<'_>) -> DetailsOutput {
             ModelStatus::Loading if !cx.viewer.has_mesh() => {
                 child.centered_and_justified(|ui| crate::ui::loading::mark_sized(ui, 44.0));
             }
+            // G-code that draws no toolpaths still has the slicer's picture.
+            ModelStatus::Failed(_) if entry.kind == Kind::Gcode && matches!(cx.thumb, Some(Thumb::Ready(..))) => {
+                if let Some(Thumb::Ready(texture, _)) = cx.thumb {
+                    child.add(egui::Image::new(texture).fit_to_exact_size(rect.size()).corner_radius(4.0));
+                }
+            }
             ModelStatus::Failed(e) => {
                 child.centered_and_justified(|ui| ui.colored_label(ui.visuals().error_fg_color, e));
             }
             _ => out.message = cx.viewer.ui(&mut child, cx.render_state, cx.renderer),
         }
         ui.add(egui::Label::new(RichText::new(t!("viewer.hint")).weak()).truncate());
-    } else if matches!(entry.kind, Kind::Image | Kind::Gcode)
+    } else if entry.kind == Kind::Image
         && let Some(Thumb::Ready(texture, _)) = cx.thumb
     {
         ui.add(egui::Image::new(texture).fit_to_exact_size(ui.available_size()).corner_radius(4.0));
@@ -233,7 +239,7 @@ pub fn info(ui: &mut Ui, cx: DetailsContext<'_>) -> DetailsOutput {
         ui.add_space(4.0);
         facts(ui, entry, cx.thumb, cx.model, cx.printers, cx.checks);
         (out.open_in_slicer, out.open_in_editor, out.open_with_plugin) =
-            open_buttons(ui, entry.kind, cx.slicers, cx.editors, cx.plugin_openers);
+            open_buttons(ui, entry, cx.slicers, cx.editors, cx.plugin_openers);
         if !cx.plates.is_empty() {
             let active = match cx.model {
                 ModelStatus::Ready(info) => info.plate,
@@ -263,13 +269,14 @@ pub fn info(ui: &mut Ui, cx: DetailsContext<'_>) -> DetailsOutput {
 /// context menu. Which was clicked: (index of the slicer, index of the editor, id of the plugin).
 pub fn open_buttons(
     ui: &mut Ui,
-    kind: Kind,
+    entry: &Entry,
     slicers: super::SlicerList<'_>,
     editors: super::EditorList<'_>,
     plugins: &[(String, String)],
 ) -> (Option<usize>, Option<usize>, Option<String>) {
-    let slicers = if kind.is_sliceable() { slicers } else { super::SlicerList::default() };
-    let usable = editors.usable(kind);
+    let slicers =
+        if meshgrove_core::formats::opens_in_slicer(&entry.name) { slicers } else { super::SlicerList::default() };
+    let usable = editors.usable(entry.kind);
     let mut clicked = (None, None, None);
     if slicers.is_empty() && usable.is_empty() && plugins.is_empty() {
         return clicked;
@@ -670,7 +677,12 @@ pub fn facts(
     (checks, coming): (Option<&MeshChecks>, bool),
 ) {
     Grid::new("details_facts").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-        fact(ui, &t!("details.type"), &kind_name(entry.kind));
+        let kind = if meshgrove_core::formats::is_sliced_project(&entry.name) {
+            t!("kind.gcode_3mf").into_owned()
+        } else {
+            kind_name(entry.kind)
+        };
+        fact(ui, &t!("details.type"), &kind);
         if !entry.is_dir() {
             fact(ui, &t!("details.file_size"), &i18n::file_size(entry.size));
         }
@@ -686,8 +698,12 @@ pub fn facts(
             _ => None,
         };
         let size = info.map(|i| i.size_mm).or_else(|| meta.and_then(|m| m.size_mm).map(glam::Vec3::from));
-        let triangles = info.map(|i| i.triangles).or_else(|| meta.and_then(|m| m.triangles));
-        let gcode = meta.and_then(|m| m.gcode.as_ref());
+        // Toolpaths are drawn from no triangles.
+        let triangles =
+            info.map(|i| i.triangles).or_else(|| meta.and_then(|m| m.triangles)).filter(|_| entry.kind != Kind::Gcode);
+        // The model window has no thumbnail: there the loaded G-code (of the shown plate) tells.
+        let project = meta.and_then(|m| m.gcode.as_deref());
+        let gcode = project.or_else(|| info.and_then(|i| i.gcode.as_deref()));
         if let Some(size) = size {
             fact(ui, &t!("details.dimensions"), &i18n::dimensions(size));
             // G-code is placed already; whether it suits the printer is told by its printer row.
@@ -743,13 +759,18 @@ pub fn facts(
             }
         }
         if let Some(gcode) = gcode {
-            gcode_facts(ui, gcode, meta.is_some_and(|m| m.filaments.is_empty()), printers);
+            let swatches =
+                info.is_some_and(|i| !i.filaments.is_empty()) || meta.is_some_and(|m| !m.filaments.is_empty());
+            gcode_facts(ui, gcode, !swatches, printers);
         }
         // The viewer's plate knows the materials; the thumbnail only the colours of the first
         // plate, G-code the materials of its extruders as well.
         let material = |i: usize| gcode.and_then(|g| g.materials.get(i)).map(String::as_str);
+        // The facts of a sliced project with several plates are those of all plates: so are its
+        // filaments then.
+        let all_plates = project.is_some() && info.is_some_and(|i| i.plate_count > 1);
         let filaments: Vec<(Option<u32>, [u8; 3], Option<&str>)> = match info {
-            Some(info) if !info.filaments.is_empty() => {
+            Some(info) if !info.filaments.is_empty() && !all_plates => {
                 info.filaments.iter().map(|f| (Some(f.slot), f.color, f.material.as_deref())).collect()
             }
             _ => meta

@@ -1104,13 +1104,16 @@ fn upgrade_index(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Also sliced projects (`.gcode.3mf`), 3MF until 0.17 and G-code since: their facts are read
+/// again from their G-code.
 fn reclassify_unknown(conn: &Connection) -> Result<(), Error> {
     let known: Vec<(i64, Kind)> = conn
-        .prepare("SELECT id, name FROM files WHERE kind = 'other'")?
-        .query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?
+        .prepare("SELECT id, name, kind FROM files WHERE kind = 'other' OR (kind = '3mf' AND name LIKE '%.gcode.3mf')")?
+        .query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
         .filter_map(Result::ok)
-        .map(|(id, name)| (id, Kind::from_file_name(&name)))
-        .filter(|(_, kind)| *kind != Kind::Other)
+        .map(|(id, name, was)| (id, Kind::from_file_name(&name), Kind::parse(&was)))
+        .filter(|(_, kind, was)| kind != was)
+        .map(|(id, kind, _)| (id, kind))
         .collect();
     if known.is_empty() {
         return Ok(());
@@ -1536,7 +1539,7 @@ mod tests {
             }
             conn.pragma_update(None, "user_version", 1).unwrap();
         }
-        let mut lib = Library::open(&path).unwrap();
+        let lib = Library::open(&path).unwrap();
         assert_eq!(lib.dir_mtime(Path::new("/r")), Some(1), "index kept");
         let kinds: Vec<String> = lib
             .conn
@@ -1547,6 +1550,36 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(kinds, ["gcode", "text", "ply", "gltf", "other"], "new formats reclassified");
+        // Sliced projects were 3MF; they are G-code now, and their facts come again.
+        lib.conn
+            .execute(
+                "INSERT INTO files (dir_id, name, kind, size, mtime_ns, search, meta_key)
+                 SELECT id, ?1, '3mf', 1, 1, ?1, 'k' FROM dirs WHERE path = '/r'",
+                ["Turm.gcode.3mf"],
+            )
+            .unwrap();
+        lib.conn
+            .execute(
+                "INSERT INTO files (dir_id, name, kind, size, mtime_ns, search, meta_key)
+                 SELECT id, 'Deckel.3mf', '3mf', 1, 1, 'Deckel.3mf', 'k' FROM dirs WHERE path = '/r'",
+                [],
+            )
+            .unwrap();
+        drop(lib);
+        let lib = Library::open(&path).unwrap();
+        let sliced: Vec<(String, String, Option<String>)> = lib
+            .conn
+            .prepare("SELECT name, kind, meta_key FROM files WHERE name LIKE '%3mf' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            sliced,
+            [("Deckel.3mf".into(), "3mf".into(), Some("k".into())), ("Turm.gcode.3mf".into(), "gcode".into(), None)]
+        );
+        let mut lib = lib;
         lib.update_dir(Path::new("/r"), Path::new("/r"), 2, &[file("/r", "a.stl", 1, 1)], &[]).unwrap();
         lib.store_meta(Path::new("/r/a.stl"), "k", &ThumbMeta { content_hash: Some("h".into()), ..Default::default() })
             .unwrap();

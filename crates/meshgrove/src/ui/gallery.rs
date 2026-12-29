@@ -507,7 +507,7 @@ impl Gallery {
                         // Held button counts too: press-and-scroll without moving should zoom as well.
                         let held = response.dragged() || response.is_pointer_button_down_on();
                         tile_dragged |= held;
-                        if (response.hovered() || held) && crate::meshes::viewable(e.kind) {
+                        if (response.hovered() || held) && crate::meshes::turntable(e.kind) {
                             let selected = self.is_marked(entry);
                             let drag = if response.dragged_by(egui::PointerButton::Primary) {
                                 response.drag_delta()
@@ -879,7 +879,7 @@ pub(super) fn entry_menu(
     menu: &MenuContext,
     action: &mut Option<Action>,
 ) {
-    let sliceable = e.kind.is_sliceable();
+    let sliceable = meshgrove_core::formats::opens_in_slicer(&e.name);
     let model = e.kind.is_model();
     let printable = e.kind.is_printable();
     let viewable = crate::meshes::viewable(e.kind);

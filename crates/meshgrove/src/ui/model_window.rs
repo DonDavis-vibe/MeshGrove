@@ -273,7 +273,7 @@ impl ModelWindow {
                 // Checked once it is shown: a model passed while stepping through a folder is not.
                 let checks = if self.loaded() { cx.checks.of(&self.entry) } else { (None, false) };
                 details::facts(ui, &self.entry, None, &self.model, cx.printers, checks);
-                let (slicer, editor, _) = details::open_buttons(ui, self.entry.kind, cx.slicers, cx.editors, &[]);
+                let (slicer, editor, _) = details::open_buttons(ui, &self.entry, cx.slicers, cx.editors, &[]);
                 if let Some(index) = slicer {
                     actions.push(WindowAction::OpenInSlicer(self.entry.path.clone(), index));
                 }
@@ -415,8 +415,8 @@ pub fn icon(decode: impl FnOnce() -> egui::IconData) -> Arc<egui::IconData> {
 mod tests {
     use super::*;
 
-    /// The arrow keys go through the folder's models as the gallery lists them: natural order,
-    /// models only, and no further than the first and the last.
+    /// The arrow keys go through the folder's models and G-code as the gallery lists them:
+    /// natural order, nothing else, and no further than the first and the last.
     #[test]
     fn stepping_follows_the_folders_models_in_natural_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -430,7 +430,8 @@ mod tests {
         assert_eq!(next("part10.stl", 1).as_deref(), Some("plate.3mf"));
         assert_eq!(next("plate.3mf", -1).as_deref(), Some("part10.stl"));
         assert_eq!(next("part2.stl", -1), None);
-        assert_eq!(next("plate.3mf", 1), None);
+        assert_eq!(next("plate.3mf", 1).as_deref(), Some("print.gcode"), "G-code shows its toolpaths");
+        assert_eq!(next("print.gcode", 1), None);
         // A file the folder does not list (hidden, or gone meanwhile) has no place in the row.
         assert_eq!(next(".hidden.stl", 1), None);
         assert_eq!(next("gone.stl", 1), None);
