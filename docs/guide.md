@@ -538,8 +538,10 @@ MCP assistant wait in the review, old → new; anything accepted can be undone i
 ![The review with a rename, a move into a new folder, and tag suggestions with a new tag](images/screenshot-review.png)
 
 **History:** *Review → History* lists what was accepted. *↶ Undo* takes back exactly those
-changes, leaving what you changed by hand since; *↷ Redo* applies them again. *Settings → AI &
-MCP* also shows the **access log** – which assistant looked at what, and when – and *Delete AI
+changes, leaving what you changed by hand since; *↷ Redo* applies them again. **Ctrl+Z** undoes
+the newest change in the history from anywhere in the window, **Ctrl+Y** (or Ctrl+Shift+Z) redoes
+the one undone last in this session; a short notice says which. While you type in a text field,
+both keys undo and redo the typing instead. *Settings → AI & MCP* also shows the **access log** – which assistant looked at what, and when – and *Delete AI
 data* removes all open suggestions, the log and the chat conversations.
 
 **AI chat (your own endpoint, or an agent on your computer):** the chat is answered either by
@@ -817,6 +819,8 @@ Ctrl means ⌘ Cmd on macOS.
 | Ctrl+V | Paste the files on the clipboard into the folder shown |
 | Ctrl+X | Cut the selection: the next paste moves it |
 | Delete | Move the selection to the trash (with confirmation) |
+| Ctrl+Z | Undo the newest change in the history (not while typing in a text field) |
+| Ctrl+Y, Ctrl+Shift+Z | Redo the change undone last |
 | Ctrl+F | Filter the current folder |
 | Ctrl+Shift+F | Search the whole library |
 | Esc (in the search field) | Clear the search |

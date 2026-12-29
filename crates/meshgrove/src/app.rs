@@ -23,7 +23,7 @@ use crate::actions;
 use crate::checker::{Checker, ShownChecks};
 use crate::folder_scan::FolderScanner;
 use crate::i18n;
-use crate::library::{LibEvent, LibraryService, ListOp, Transfer};
+use crate::library::{Applied, LibEvent, LibraryService, ListOp, Transfer};
 use crate::meshes::{self, MeshState, MeshStore};
 use crate::nav::{Listing, Navigator};
 use crate::print_export;
@@ -274,6 +274,10 @@ pub struct App {
     trash_queue: Vec<PathBuf>,
     /// Short message in the status bar (result of an action) and when it was set.
     toast: Option<(String, Instant)>,
+    /// When this run began (nanoseconds since 1970): Ctrl+Y brings back only what was undone since.
+    started_ns: i64,
+    /// Ctrl+Z or Ctrl+Y handed a change to the library, and its answer is not back yet.
+    undo_waiting: bool,
     /// Messages from actions that finish on a thread (e.g. copying files).
     messages: (Sender<String>, Receiver<String>),
     settings: SettingsDialog,
@@ -444,6 +448,10 @@ impl App {
             trash_run: None,
             trash_queue: Vec::new(),
             toast: None,
+            started_ns: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as i64),
+            undo_waiting: false,
             messages: unbounded(),
             settings: SettingsDialog::default(),
             font_previews: BTreeSet::new(),
@@ -979,6 +987,9 @@ impl App {
                 }
                 LibEvent::Applied(applied) => {
                     self.chat_changed();
+                    if matches!(applied, Applied::Undone { .. } | Applied::Redone { .. } | Applied::Failed(_)) {
+                        self.undo_waiting = false;
+                    }
                     self.applied(applied);
                 }
                 LibEvent::Decided { batch, ok } => self.decided(batch, ok),
@@ -2442,6 +2453,14 @@ impl App {
         if !typing && pressed(Modifiers::NONE, Key::Delete) {
             let paths = self.selected_paths();
             self.request_trash(paths);
+        }
+        // The history's newest change; a text field keeps these keys for its own undo. egui
+        // lets Ctrl+Z match Ctrl+Shift+Z too, so the one with Shift comes first.
+        if !typing && (pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::COMMAND, Key::Y)) {
+            self.redo_newest();
+        }
+        if !typing && pressed(Modifiers::COMMAND, Key::Z) {
+            self.undo_newest();
         }
         if pressed(Modifiers::COMMAND, Key::Comma) {
             self.settings.open();

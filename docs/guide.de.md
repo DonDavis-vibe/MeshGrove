@@ -574,7 +574,10 @@ zurücknehmen.
 
 **Verlauf:** *Prüfliste → Verlauf* listet, was angenommen wurde. *↶ Rückgängig* nimmt genau diese
 Änderungen zurück und lässt, was du seither von Hand geändert hast; *↷ Wiederherstellen* wendet sie
-wieder an. *Einstellungen → KI & MCP* zeigt außerdem das **Zugriffsprotokoll** – welcher Assistent
+wieder an. **Strg+Z** nimmt überall im Fenster die neueste Änderung im Verlauf zurück, **Strg+Y**
+(oder Strg+Umschalt+Z) stellt die zuletzt zurückgenommene dieser Sitzung wieder her; ein kurzer
+Hinweis sagt, welche. Beim Tippen in einem Textfeld gelten beide Tasten für den getippten Text.
+*Einstellungen → KI & MCP* zeigt außerdem das **Zugriffsprotokoll** – welcher Assistent
 wann was angesehen hat –, und *KI-Daten löschen* entfernt alle offenen Vorschläge, das Protokoll
 und die Chat-Gespräche.
 
@@ -873,6 +876,8 @@ Strg heißt auf macOS ⌘ Cmd.
 | Strg+V | Dateien aus der Zwischenablage in den gezeigten Ordner einfügen |
 | Strg+X | Auswahl ausschneiden: das nächste Einfügen verschiebt sie |
 | Entf | Auswahl in den Papierkorb (mit Rückfrage) |
+| Strg+Z | Neueste Änderung im Verlauf rückgängig machen (nicht beim Tippen in einem Textfeld) |
+| Strg+Y, Strg+Umschalt+Z | Zuletzt zurückgenommene Änderung wiederherstellen |
 | Strg+F | Aktuellen Ordner filtern |
 | Strg+Umschalt+F | Ganze Bibliothek durchsuchen |
 | Esc (im Suchfeld) | Suche leeren |

@@ -8,6 +8,7 @@
 //! `MESHGROVE_CLICKS=x,y;x,y;…` clicks those points one after the other, from 3 s on, every 0.8 s
 //! (`x,y*2` double-clicks, `x,y*r` right-clicks, `x,y*s` clicks with Shift held), and `MESHGROVE_TYPE=text` types the text after the last click; steps
 //! separated by `|` follow half a second apart, `{enter}`, `{down}`, `{left}`, `{right}`, `{esc}` and `{w}` press those keys,
+//! `{undo}` and `{redo}` Ctrl+Z and Ctrl+Y,
 //! `{click x,y}` clicks there (to click after typing), `{rclick x,y}` right-clicks, `{wheel dy}` turns
 //! the wheel at the pointer, `{copy}`, `{cut}` and `{paste}` are Ctrl+C, Ctrl+X and Ctrl+V;
 //! `{press x,y}`, `{move x,y}` and `{release}` drag with the left button, `{rpress x,y}` instead
@@ -244,13 +245,16 @@ impl ScreenshotHook {
             && let Some(step) = self.typing.pop_front()
         {
             self.typed_at = t;
+            let none = egui::Modifiers::NONE;
             let key = match step.as_str() {
-                "{enter}" => Some(egui::Key::Enter),
-                "{down}" => Some(egui::Key::ArrowDown),
-                "{left}" => Some(egui::Key::ArrowLeft),
-                "{right}" => Some(egui::Key::ArrowRight),
-                "{esc}" => Some(egui::Key::Escape),
-                "{w}" => Some(egui::Key::W),
+                "{enter}" => Some((egui::Key::Enter, none)),
+                "{down}" => Some((egui::Key::ArrowDown, none)),
+                "{left}" => Some((egui::Key::ArrowLeft, none)),
+                "{right}" => Some((egui::Key::ArrowRight, none)),
+                "{esc}" => Some((egui::Key::Escape, none)),
+                "{w}" => Some((egui::Key::W, none)),
+                "{undo}" => Some((egui::Key::Z, egui::Modifiers::COMMAND)),
+                "{redo}" => Some((egui::Key::Y, egui::Modifiers::COMMAND)),
                 _ => None,
             };
             let point = |s: &str| {
@@ -324,14 +328,14 @@ impl ScreenshotHook {
                 _ if step == "{copy}" => raw.events.push(egui::Event::Copy),
                 _ if step == "{cut}" => raw.events.push(egui::Event::Cut),
                 _ if step == "{paste}" => raw.events.push(egui::Event::Paste(String::new())),
-                Some(key) => {
+                Some((key, modifiers)) => {
                     for pressed in [true, false] {
                         raw.events.push(egui::Event::Key {
                             key,
                             physical_key: None,
                             pressed,
                             repeat: false,
-                            modifiers: egui::Modifiers::NONE,
+                            modifiers,
                         });
                     }
                 }
