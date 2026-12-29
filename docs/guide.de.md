@@ -59,7 +59,7 @@ Alles, was Meshgrove kann, und wie es geht. Installation und erste Schritte steh
 | **G-code** | Vorschau aus dem Bild, das der Slicer eingebettet hat (PNG, JPG, QOI), sonst aus den gezeichneten Druckbahnen; Slicer, Drucker, Druckzeit, Filament (Gramm, Meter, Material, Farbe), Schichten, Düse und Kosten; eine Warnung, wenn eine Datei für einen anderen Drucker gesliced wurde |
 | **Readmes** | Textdateien (`.txt`, `.md`, `.nfo`, `README`, `LICENSE`) bekommen eine Seitenvorschau; der Vorschau-Bereich zeigt sie ganz, Markdown formatiert, Links öffnen im Browser; ein gewählter Ordner zeigt sein Readme |
 | **Drucker** | Alle deine Drucker mit Bauraum, gefunden in Anycubic Slicer Next, OrcaSlicer, Bambu Studio und PrusaSlicer oder von Hand eingetragen; jedes Modell sagt, auf welche Drucker es passt, Kacheln markieren Modelle, die nur gedreht (↻ 41°) oder auf keinen Drucker passen (✕); G-code wird seinem Drucker zugeordnet; Suche mit `passt:"Kobra S1"` und `is:zugross` |
-| **Druckbarkeits-Check** | Jedes Modell wird auf Löcher (offene Kanten), Kanten an mehr als zwei Flächen, Dreiecke ohne Fläche, getrennte Teile und Volumen geprüft, dazu auf verdächtige Größen (in Zoll gezeichnet?); ⚠ auf der Kachel, Einzelheiten im Bereich *Info*, `is:problem` in der Suche |
+| **Druckbarkeits-Check** | Jedes Modell wird auf Löcher (offene Kanten), Kanten an mehr als zwei Flächen, Dreiecke ohne Fläche, getrennte Teile und Volumen (mit dem Gewicht eines massiven Drucks) geprüft, dazu auf verdächtige Größen (in Zoll gezeichnet?); ⚠ auf der Kachel, Einzelheiten im Bereich *Info*, `is:problem` in der Suche |
 | **Eingang** | Neue Dateien landen im Eingang, gruppiert nach dem Ordner oder Archiv, mit dem sie kamen (das ZIP eines Kunden, ein neuer Download); Kopien bekannter Modelle werden getrennt gezählt; abhaken, wenn eingeordnet |
 | **KI (freiwillig)** | Meshgrove bringt keine KI mit, aber dein eigener Assistent (Claude, LM Studio, Cursor …) kann über MCP in den freigegebenen Bibliotheken suchen und Tags, Notizen, Listen und Verschiebungen vorschlagen; der eingebaute KI-Chat mit `@`-Verweisen spricht mit einem eigenen Endpunkt (Ollama, LM Studio, OpenAI-kompatibel) oder mit einem KI-Agenten auf deinem Rechner (Claude Code, Codex, Antigravity, OpenCode …), mit durchsuchbarer Modellwahl; mit einem Endpunkt gibt es dazu Ein-Klick-Aktionen. Nichts ändert sich, bevor du es annimmst, und alles lässt sich rückgängig machen |
 | **Import und Ablage** | Nenne deinen Download-Ordner, und Meshgrove bietet dessen neue Modelle, G-Codes und Archive zum Import in den Landeordner der Bibliothek an, die du in der Import-Ansicht wählst (verschoben, nummeriert, wenn der Name vergeben ist, Archive ganz oder entpackt; rückgängig machbar). *✨ Importieren und einordnen* lässt danach gleich deine KI die Tags vorschlagen. Eine Datei im Landeordner, die einen Themen-Tag bekommt, wird in den Ordner des Tags abgelegt – nach einer Regel von dir oder durch deinen Assistenten, mit deinem Okay oder, nur aus dem Landeordner, von selbst |
@@ -282,6 +282,7 @@ und tippen. Die Treffer kommen aus allen Bibliotheksordnern zugleich.
 | `ext:3mf` (auch `type:` / `typ:`) | nur 3MF-Dateien; funktioniert mit `stl`, `step`, `obj`, `ply`, `glb`, `zip`, `pdf`, `png` … |
 | `tag:bemalt` | nur Dateien mit diesem Tag |
 | `tag:"zu drucken"` | Tags mit Leerzeichen |
+| `tag:garten,werkstatt` | Dateien mit mindestens einem dieser Tags (mehrere `tag:` müssen alle passen: `tag:garten,werkstatt tag:bemalt`) |
 | `is:favorit` | Favoriten (auch `is:fav`, `is:favoriten`) |
 | `is:gedruckt`, `is:ungedruckt`, `is:fehlgeschlagen` | mindestens einmal gedruckt, nie gedruckt (nur Modelle und G-code), letzter Druck fehlgeschlagen; auch englisch `is:printed` … |
 | `passt:"Kobra S1"` (auch `fits:`) | passt auf diesen Drucker (G-code: für ihn gesliced) |
@@ -295,7 +296,9 @@ Rechtsklick auf einen Treffer → *Im Ordner anzeigen* springt in den Ordner der
 
 Der Abschnitt **TAGS** in der Seitenleiste listet alle Tags mit ihrer Anzahl, gruppiert nach
 Themen, Druck-Eigenschaften, Zustand und Herkunft und deinen eigenen. Ein Klick sucht danach;
-Strg+Klick nimmt den Tag zu den gesuchten dazu oder wieder heraus. *Als Sammlung speichern* über
+Strg+Klick nimmt den Tag zu den gesuchten dazu oder wieder heraus. Sind zwei oder mehr Tags
+gesucht, steht über der Liste ein Schalter *alle · einer davon*: Er entscheidet, ob eine Datei jeden
+dieser Tags braucht oder einer reicht. *Als Sammlung speichern* über
 den Treffern hebt eine Suche als Sammlung auf, die immer aktuell bleibt.
 
 **Ordner neu einlesen:** Normalerweise folgt der Index jeder Änderung von selbst. Falls doch
@@ -461,6 +464,12 @@ Bereich *Info* (*✔ geschlossen · 1 Teil · 41,2 cm³*). `is:problem` findet a
 es etwas zu prüfen gibt, auch die, die auf keinen Drucker passen. Die Prüfung gehört zum
 Dateiinhalt, Kopien teilen sie.
 
+Aus dem Volumen eines geschlossenen Modells schätzt der Bereich *Info* sein **Gewicht** bei einem
+massiven Druck (*Gewicht ≈ 51 g PLA, massiv*): Volumen mal Dichte des Kunststoffs. Echte Drucke mit
+Füllung sind leichter; genau weiß es der Slicer. Den Kunststoff wählst du unter *Einstellungen →
+Modelle & Einheiten* (PLA 1,24, PETG 1,27, ABS 1,04, ASA 1,07, TPU 1,21 g/cm³; PLA, solange du
+nichts anderes wählst).
+
 ### Der Eingang
 
 Dateien, deren Inhalt Meshgrove noch nicht kannte, landen im **Eingang**: Die Seitenleiste zeigt
@@ -574,7 +583,10 @@ zurücknehmen.
 
 **Verlauf:** *Prüfliste → Verlauf* listet, was angenommen wurde. *↶ Rückgängig* nimmt genau diese
 Änderungen zurück und lässt, was du seither von Hand geändert hast; *↷ Wiederherstellen* wendet sie
-wieder an. *Einstellungen → KI & MCP* zeigt außerdem das **Zugriffsprotokoll** – welcher Assistent
+wieder an. **Strg+Z** nimmt überall im Fenster die neueste Änderung im Verlauf zurück, **Strg+Y**
+(oder Strg+Umschalt+Z) stellt die zuletzt zurückgenommene dieser Sitzung wieder her; ein kurzer
+Hinweis sagt, welche. Beim Tippen in einem Textfeld gelten beide Tasten für den getippten Text.
+*Einstellungen → KI & MCP* zeigt außerdem das **Zugriffsprotokoll** – welcher Assistent
 wann was angesehen hat –, und *KI-Daten löschen* entfernt alle offenen Vorschläge, das Protokoll
 und die Chat-Gespräche.
 
@@ -873,6 +885,8 @@ Strg heißt auf macOS ⌘ Cmd.
 | Strg+V | Dateien aus der Zwischenablage in den gezeigten Ordner einfügen |
 | Strg+X | Auswahl ausschneiden: das nächste Einfügen verschiebt sie |
 | Entf | Auswahl in den Papierkorb (mit Rückfrage) |
+| Strg+Z | Neueste Änderung im Verlauf rückgängig machen (nicht beim Tippen in einem Textfeld) |
+| Strg+Y, Strg+Umschalt+Z | Zuletzt zurückgenommene Änderung wiederherstellen |
 | Strg+F | Aktuellen Ordner filtern |
 | Strg+Umschalt+F | Ganze Bibliothek durchsuchen |
 | Esc (im Suchfeld) | Suche leeren |
@@ -907,7 +921,8 @@ Modell tut, die Bereiche), *Bibliothek* (Bibliotheksordner, Eingang, Duplikate, 
 (Farben, die Tag-Liste, Ablage nach Tag, Vorschläge), *Kacheln* (welche Markierung wo sitzt, an
 einer Beispielkachel; Tags als Namen oder Punkte, Dateinamen, Kachelgröße, Ordnervorschau),
 *3D-Ansicht* (Bildqualität der großen Vorschau und der Modellfenster, die 3D-Maus), *Modelle &
-Einheiten* (die Einheit von glTF-Modellen, Größen in Millimetern oder Zoll), *Programme* (Slicer,
+Einheiten* (die Einheit von glTF-Modellen, der Kunststoff der Gewichtsschätzung, Größen in
+Millimetern oder Zoll), *Programme* (Slicer,
 zuletzt gedruckt, Mesh-Editoren), *Drucker* (deine Drucker), *KI & MCP* (freiwilliger Assistent,
 was er sehen darf, Zugriffsprotokoll), *Plugins*, *Daten und Speicher* (Sicherungen und der
 Vorschau-Cache mit Größe und *Cache leeren*) und *Über Meshgrove*, das die genauen Pfade auf

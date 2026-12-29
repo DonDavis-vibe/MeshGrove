@@ -23,7 +23,7 @@ use crate::actions;
 use crate::checker::{Checker, ShownChecks};
 use crate::folder_scan::FolderScanner;
 use crate::i18n;
-use crate::library::{LibEvent, LibraryService, ListOp, Transfer};
+use crate::library::{Applied, LibEvent, LibraryService, ListOp, Transfer};
 use crate::meshes::{self, MeshState, MeshStore};
 use crate::nav::{Listing, Navigator};
 use crate::print_export;
@@ -274,6 +274,10 @@ pub struct App {
     trash_queue: Vec<PathBuf>,
     /// Short message in the status bar (result of an action) and when it was set.
     toast: Option<(String, Instant)>,
+    /// When this run began (nanoseconds since 1970): Ctrl+Y brings back only what was undone since.
+    started_ns: i64,
+    /// Ctrl+Z or Ctrl+Y handed a change to the library, and its answer is not back yet.
+    undo_waiting: bool,
     /// Messages from actions that finish on a thread (e.g. copying files).
     messages: (Sender<String>, Receiver<String>),
     settings: SettingsDialog,
@@ -444,6 +448,10 @@ impl App {
             trash_run: None,
             trash_queue: Vec::new(),
             toast: None,
+            started_ns: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as i64),
+            undo_waiting: false,
             messages: unbounded(),
             settings: SettingsDialog::default(),
             font_previews: BTreeSet::new(),
@@ -979,6 +987,9 @@ impl App {
                 }
                 LibEvent::Applied(applied) => {
                     self.chat_changed();
+                    if matches!(applied, Applied::Undone { .. } | Applied::Redone { .. } | Applied::Failed(_)) {
+                        self.undo_waiting = false;
+                    }
                     self.applied(applied);
                 }
                 LibEvent::Decided { batch, ok } => self.decided(batch, ok),
@@ -2060,6 +2071,10 @@ impl App {
                 SettingsChange::PlacementOrder(order) => self.config.placement.order = order,
                 SettingsChange::SpaceMouse(config) => self.config.spacemouse = config,
                 SettingsChange::FreeOrbit(on) => self.config.free_orbit = on,
+                SettingsChange::Filament(filament) => {
+                    self.config.filament = filament;
+                    meshgrove_core::config::set_filament(filament);
+                }
                 SettingsChange::ColoredTags(colored) => {
                     self.config.colored_tags = colored;
                     self.tag_style.colored = colored;
@@ -2442,6 +2457,14 @@ impl App {
         if !typing && pressed(Modifiers::NONE, Key::Delete) {
             let paths = self.selected_paths();
             self.request_trash(paths);
+        }
+        // The history's newest change; a text field keeps these keys for its own undo. egui
+        // lets Ctrl+Z match Ctrl+Shift+Z too, so the one with Shift comes first.
+        if !typing && (pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::COMMAND, Key::Y)) {
+            self.redo_newest();
+        }
+        if !typing && pressed(Modifiers::COMMAND, Key::Z) {
+            self.undo_newest();
         }
         if pressed(Modifiers::COMMAND, Key::Comma) {
             self.settings.open();
@@ -3065,8 +3088,10 @@ static PREVIEW_PANEL: std::sync::LazyLock<egui::Id> = std::sync::LazyLock::new(|
 impl App {
     fn pane_places(&mut self, ui: &mut Ui) {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        let active_tags =
-            if matches!(self.view, View::Search(_)) { query::parse(&self.search).tags } else { Vec::new() };
+        let searched = if matches!(self.view, View::Search(_)) { query::parse(&self.search).tags } else { Vec::new() };
+        // A search for one of several tags (`tag:a,b`) stays one when tags are added in the sidebar.
+        let tags_any = matches!(searched.as_slice(), [one] if one.len() > 1);
+        let active_tags: Vec<String> = searched.into_iter().flatten().collect();
         let info = LibraryInfo {
             tags: &self.all_tags,
             duplicate_groups: self.duplicate_groups,
@@ -3081,6 +3106,7 @@ impl App {
                 _ => None,
             },
             active_tags: &active_tags,
+            tags_any,
             has_index: self.index.is_some(),
             tag_style: &self.tag_style,
             flat_tags: self.config.flat_tag_list,
@@ -3105,13 +3131,7 @@ impl App {
                 self.save_config();
                 self.library.set_roots(self.config.library_roots.clone());
             }
-            Some(SidebarAction::SearchTags(tags)) => {
-                let terms: Vec<String> = tags
-                    .iter()
-                    .map(|t| if t.contains(' ') { format!("tag:\"{t}\"") } else { format!("tag:{t}") })
-                    .collect();
-                self.search_library(terms.join(" "));
-            }
+            Some(SidebarAction::SearchTags(tags, any)) => self.search_library(query::tag_search(&tags, any)),
             Some(SidebarAction::ShowDuplicates) => self.show_duplicates(),
             Some(SidebarAction::ShowInbox) => self.show_inbox(),
             Some(SidebarAction::ShowImport) => {

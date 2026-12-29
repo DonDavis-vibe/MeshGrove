@@ -721,6 +721,10 @@ pub fn facts(
         if !matches!(thumb, Some(Thumb::Failed(_))) {
             check_row(ui, entry.kind, size.map(|s| s.to_array()), checks, coming);
         }
+        // Only a closed surface has a volume.
+        if let Some(volume) = checks.and_then(|c| c.volume_mm3) {
+            weight_row(ui, volume);
+        }
         if let Some(info) = info
             && let Some(plate) = info.plate
             && info.plate_count > 1
@@ -800,6 +804,26 @@ fn check_row(ui: &mut Ui, kind: Kind, size: Option<[f32; 3]>, c: Option<&MeshChe
         }
     });
     ui.end_row();
+}
+
+/// About what the model weighs printed solid ("≈ 52 g PLA, massiv"), how that is reckoned in
+/// its tooltip: real prints with infill are lighter.
+fn weight_row(ui: &mut Ui, volume_mm3: f64) {
+    let filament = config::filament();
+    let (material, density) = (filament.name(), i18n::short_decimal(filament.density() as f32));
+    let text = t!("details.weight_solid", grams = grams_text(filament.solid_grams(volume_mm3)), material = material);
+    ui.label(RichText::new(t!("details.weight")).weak());
+    ui.add(egui::Label::new(text).wrap()).on_hover_text(t!(
+        "details.weight_hint",
+        material = material,
+        density = density
+    ));
+    ui.end_row();
+}
+
+/// "9,9" below ten grams, whole grams above ("52", "1.234").
+fn grams_text(grams: f64) -> String {
+    if grams < 10.0 { i18n::decimal(grams as f32) } else { i18n::count(grams.round() as usize) }
 }
 
 /// "1 Teil", "3 Teile"

@@ -7,7 +7,7 @@ use meshgrove_core::ai::proposals::{
     self, BatchInfo, Decision, DeletePayload, MovePayload, Picked, ProposalKind, ProposalStore, Target,
 };
 use meshgrove_core::ai::snippets::Client;
-use meshgrove_core::changes::TargetState;
+use meshgrove_core::changes::{ChangeInfo, TargetState};
 use meshgrove_core::config::Config;
 use meshgrove_core::moves::MoveProblem;
 
@@ -337,6 +337,36 @@ impl App {
         self.refresh_gallery(true);
     }
 
+    /// Ctrl+Z: takes back the history's newest change, as its ↶ button does.
+    pub(super) fn undo_newest(&mut self) {
+        if self.undo_waiting {
+            return;
+        }
+        let changes = self.index.as_ref().and_then(|i| i.changes(KEY_HISTORY).ok()).unwrap_or_default();
+        match to_undo(&changes) {
+            Some(id) => {
+                self.undo_waiting = true;
+                self.library.undo(id);
+            }
+            None => self.toast(t!("history.nothing_to_undo").into_owned()),
+        }
+    }
+
+    /// Ctrl+Y (or Ctrl+Shift+Z): brings back the change undone last, as its ↷ button does.
+    pub(super) fn redo_newest(&mut self) {
+        if self.undo_waiting {
+            return;
+        }
+        let changes = self.index.as_ref().and_then(|i| i.changes(KEY_HISTORY).ok()).unwrap_or_default();
+        match to_redo(&changes, self.started_ns) {
+            Some(id) => {
+                self.undo_waiting = true;
+                self.library.redo(id);
+            }
+            None => self.toast(t!("history.nothing_to_redo").into_owned()),
+        }
+    }
+
     pub(super) fn history_action(&mut self, action: Option<HistoryAction>) {
         match action {
             Some(HistoryAction::Undo(id)) => self.library.undo(id),
@@ -387,6 +417,20 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// How far back Ctrl+Z and Ctrl+Y look in the history.
+const KEY_HISTORY: usize = 1000;
+
+/// The change Ctrl+Z takes back: the newest one still done (`changes` is newest first).
+fn to_undo(changes: &[ChangeInfo]) -> Option<i64> {
+    changes.iter().find(|c| c.undone_ns.is_none()).map(|c| c.id)
+}
+
+/// The change Ctrl+Y brings back: the one undone last, when that was since `since_ns` (this
+/// run), so nothing undone days ago comes back by surprise.
+fn to_redo(changes: &[ChangeInfo], since_ns: i64) -> Option<i64> {
+    changes.iter().filter(|c| c.undone_ns.is_some_and(|at| at >= since_ns)).max_by_key(|c| c.undone_ns).map(|c| c.id)
 }
 
 /// What may be accepted without the review: everything but a move and a plugin's files, a move
@@ -722,5 +766,25 @@ mod tests {
         config.plugins[0].enabled = false;
         assert!(!auto_acceptable(&bundle, &config), "switched off");
         assert!(!auto_acceptable(&bundle, &Config::default()), "unknown plugin");
+    }
+
+    #[test]
+    fn the_keys_undo_the_newest_change_and_redo_what_was_undone_last_in_this_run() {
+        let change = |id, applied_ns, undone_ns| ChangeInfo {
+            id,
+            origin: "copy".into(),
+            title: format!("change {id}"),
+            applied_ns,
+            undone_ns,
+            steps: 1,
+        };
+        // Newest first, as `Library::changes` lists them.
+        let changes = [change(4, 40, Some(55)), change(3, 30, None), change(2, 20, Some(60)), change(1, 10, Some(5))];
+        assert_eq!(to_undo(&changes), Some(3), "the newest change still done");
+        assert_eq!(to_redo(&changes, 50), Some(2), "undone last, though applied earlier");
+        assert_eq!(to_redo(&changes, 61), None, "nothing undone since the start");
+        assert_eq!(to_redo(&changes[3..], 0), Some(1));
+        assert_eq!(to_undo(&[change(1, 10, Some(5))]), None, "everything undone already");
+        assert_eq!((to_undo(&[]), to_redo(&[], 0)), (None, None));
     }
 }

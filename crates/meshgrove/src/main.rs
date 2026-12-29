@@ -112,6 +112,7 @@ fn show() -> eframe::Result {
     meshgrove_core::config::set_gltf_unit(config.gltf_unit);
     meshgrove_core::config::set_model_units(config.model_units);
     meshgrove_core::config::set_display_units(config.display_units);
+    meshgrove_core::config::set_filament(config.filament);
 
     let spelled = |p: PathBuf| {
         let p = std::path::absolute(&p).unwrap_or(p);
