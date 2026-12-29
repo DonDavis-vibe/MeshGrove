@@ -2071,6 +2071,10 @@ impl App {
                 SettingsChange::PlacementOrder(order) => self.config.placement.order = order,
                 SettingsChange::SpaceMouse(config) => self.config.spacemouse = config,
                 SettingsChange::FreeOrbit(on) => self.config.free_orbit = on,
+                SettingsChange::Filament(filament) => {
+                    self.config.filament = filament;
+                    meshgrove_core::config::set_filament(filament);
+                }
                 SettingsChange::ColoredTags(colored) => {
                     self.config.colored_tags = colored;
                     self.tag_style.colored = colored;

@@ -59,7 +59,7 @@ Everything Meshgrove does, and how. Installation and the first steps are in the
 | **G-code** | Previews from the picture the slicer embedded (PNG, JPG, QOI), or the toolpaths drawn when there is none; slicer, printer, print time, filament (grams, metres, material, colour), layers, nozzle and cost; a warning when a file was sliced for another printer |
 | **Readmes** | Text files (`.txt`, `.md`, `.nfo`, `README`, `LICENSE`) get a page preview; the preview pane shows them in full, Markdown formatted with links that open in the browser; a selected folder shows its readme |
 | **Printers** | All your printers with their build volumes, found in Anycubic Slicer Next, OrcaSlicer, Bambu Studio and PrusaSlicer or entered by hand; each model says which printers it fits on, tiles mark models that fit only when turned (↻ 41°) or on no printer (✕); G-code is matched to its printer; search with `passt:"Kobra S1"` and `is:zugross` |
-| **Printability check** | Every model is checked for holes (open edges), edges shared by more than two faces, faces without area, separate parts and volume, and for suspicious sizes (drawn in inches?); ⚠ on the tile, details in the info pane, `is:problem` in the search |
+| **Printability check** | Every model is checked for holes (open edges), edges shared by more than two faces, faces without area, separate parts and volume (with the weight of a solid print), and for suspicious sizes (drawn in inches?); ⚠ on the tile, details in the info pane, `is:problem` in the search |
 | **Inbox** | New files are collected in an inbox, grouped by the folder or archive they came in (a customer's ZIP, a new download), with copies of known models counted apart; tick them off when sorted |
 | **AI (optional)** | Meshgrove brings no AI, but your own assistant (Claude, LM Studio, Cursor …) can search the libraries you open to it over MCP and suggest tags, notes, lists and moves; the built-in AI chat with `@` references talks to an endpoint of your own (Ollama, LM Studio, OpenAI-compatible) or to an AI agent installed on your computer (Claude Code, Codex, Antigravity, OpenCode …), with a searchable model picker; with an endpoint there are one-click actions too. Nothing changes until you accept it, and everything can be undone |
 | **Import and placement** | Name a downloads folder and Meshgrove offers its new models, G-code and archives for import into the landing folder of the library you pick in the import view (moved, numbered when a name is taken, archives whole or unpacked; undoable). *✨ Import and sort in* has your AI suggest their tags right after. A file in the landing folder that gets a theme tag is placed into that tag's folder, by a rule you set or by your assistant, with your okay or – out of the landing folder only – by itself |
@@ -432,6 +432,11 @@ Results show as ⚠ on the tile, with the reasons in its tooltip, and as a *Chec
 pane (*✔ closed · 1 part · 41.2 cm³*). `is:problem` finds every model with something to look at,
 including those too big for every printer. The check belongs to the file content, so copies
 share it.
+
+From the volume of a closed model the info pane estimates its **weight** for a solid print
+(*Weight ≈ 51 g PLA, solid*): volume times the density of the plastic. Real prints with infill
+are lighter; the slicer knows the exact amount. The plastic is set in *Settings → Models & Units*
+(PLA 1.24, PETG 1.27, ABS 1.04, ASA 1.07, TPU 1.21 g/cm³; PLA unless you choose another).
 
 ### The inbox
 
@@ -858,7 +863,7 @@ model does, the panes), *Library* (library folders, the inbox, duplicates, impor
 (colours, the tag list, placement by tag, suggested tags), *Tiles* (which badges show where on a
 sample tile, tags as names or dots, file names, tile size, folder previews), *3D view* (picture
 quality of the large preview and the model windows, the 3D mouse), *Models & Units* (the unit of
-glTF models, sizes in millimetres or inches), *Programs* (slicers, last prints, mesh editors),
+glTF models, the plastic of the weight estimate, sizes in millimetres or inches), *Programs* (slicers, last prints, mesh editors),
 *Printer* (your printers), *AI & MCP* (optional assistant, what it may see, access log),
 *Plugins*, *Data and storage* (backups, and the preview cache with its size and a *Clear cache*
 button) and *About Meshgrove*, which lists the exact paths on your system. The search at the top

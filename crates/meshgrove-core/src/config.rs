@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -150,6 +150,63 @@ pub fn set_display_units(units: DisplayUnits) {
 
 pub fn display_units() -> DisplayUnits {
     if DISPLAY_IMPERIAL.load(Ordering::Relaxed) { DisplayUnits::Imperial } else { DisplayUnits::Metric }
+}
+
+/// The plastic the info pane's weight estimate assumes, with its density as filament makers
+/// give it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Filament {
+    #[default]
+    Pla,
+    Petg,
+    Abs,
+    Asa,
+    Tpu,
+}
+
+impl Filament {
+    pub const ALL: [Filament; 5] = [Filament::Pla, Filament::Petg, Filament::Abs, Filament::Asa, Filament::Tpu];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Filament::Pla => "PLA",
+            Filament::Petg => "PETG",
+            Filament::Abs => "ABS",
+            Filament::Asa => "ASA",
+            Filament::Tpu => "TPU",
+        }
+    }
+
+    /// Grams per cubic centimetre of solid plastic.
+    pub fn density(self) -> f64 {
+        match self {
+            Filament::Pla => 1.24,
+            Filament::Petg => 1.27,
+            Filament::Abs => 1.04,
+            Filament::Asa => 1.07,
+            Filament::Tpu => 1.21,
+        }
+    }
+
+    /// What a model of `volume_mm3` weighs printed solid (100 % infill), in grams. Infill makes
+    /// real prints lighter.
+    pub fn solid_grams(self, volume_mm3: f64) -> f64 {
+        volume_mm3 / 1000.0 * self.density()
+    }
+}
+
+/// The filament of this process, read where the weight is shown; the app sets it from
+/// [`Config::filament`]. Its index in [`Filament::ALL`].
+static FILAMENT: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_filament(filament: Filament) {
+    let index = Filament::ALL.iter().position(|f| *f == filament).unwrap_or(0);
+    FILAMENT.store(index as u8, Ordering::Relaxed);
+}
+
+pub fn filament() -> Filament {
+    Filament::ALL.get(usize::from(FILAMENT.load(Ordering::Relaxed))).copied().unwrap_or_default()
 }
 
 impl DisplayUnits {
@@ -796,6 +853,8 @@ pub struct Config {
     pub model_units: ModelUnits,
     /// Metric or imperial sizes in the interface.
     pub display_units: DisplayUnits,
+    /// The plastic the weight estimate of models assumes.
+    pub filament: Filament,
     /// What one glTF unit stands for.
     pub gltf_unit: GltfUnit,
     /// Free orbit in the 3D views: also turn about the view axis and over the poles.
@@ -1273,6 +1332,7 @@ impl Default for Config {
             spacemouse: Default::default(),
             model_units: ModelUnits::Millimetres,
             display_units: DisplayUnits::Metric,
+            filament: Filament::Pla,
             preview_quality: PreviewQuality::High,
             preview_controls: false,
             double_click: DoubleClick::Window,
@@ -1524,6 +1584,23 @@ library_read = "ai-scope"
         assert_eq!(back, config);
         let old: Config = toml::from_str("tile_size = 120.0\n").unwrap();
         assert_eq!((old.model_units, old.display_units), (ModelUnits::Millimetres, DisplayUnits::Metric));
+    }
+
+    #[test]
+    fn a_solid_print_weighs_its_volume_times_the_density() {
+        let cube = 20.0 * 20.0 * 20.0; // mm³
+        assert!((Filament::Pla.solid_grams(cube) - 9.92).abs() < 1e-9);
+        assert!((Filament::Abs.solid_grams(cube) - 8.32).abs() < 1e-9);
+        assert_eq!(Config::default().filament, Filament::Pla);
+        let old: Config = toml::from_str("tile_size = 120.0\n").unwrap();
+        assert_eq!(old.filament, Filament::Pla, "files from before know no filament");
+        let petg: Config = toml::from_str("filament = \"petg\"\n").unwrap();
+        assert_eq!(petg.filament, Filament::Petg);
+        for f in Filament::ALL {
+            set_filament(f);
+            assert_eq!(filament(), f);
+        }
+        set_filament(Filament::Pla);
     }
 
     #[test]

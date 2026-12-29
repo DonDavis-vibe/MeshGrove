@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use crossbeam_channel::{Receiver, bounded};
 use egui::{RichText, Ui};
 use meshgrove_core::config::{
-    self, ArchiveImport, Config, DisplayUnits, DoubleClick, DuplicatesKeep, FOLDER_PREVIEW_DEPTH, FolderPreviews,
-    FolderRule, GltfUnit, ImportAtStart, ModelUnits, PreviewQuality, Program, Slicer, SuggestedTag, TileLayout,
-    TileTags, default_properties, default_states, default_themes,
+    self, ArchiveImport, Config, DisplayUnits, DoubleClick, DuplicatesKeep, FOLDER_PREVIEW_DEPTH, Filament,
+    FolderPreviews, FolderRule, GltfUnit, ImportAtStart, ModelUnits, PreviewQuality, Program, Slicer, SuggestedTag,
+    TileLayout, TileTags, default_properties, default_states, default_themes,
 };
 use meshgrove_core::printer::{self, DetectedPrinter, Printer};
 use meshgrove_core::programs::{Detected, ProgramKind, detect_editors, detect_slicers};
@@ -85,6 +85,8 @@ pub enum SettingsChange {
         default: Option<String>,
     },
     GltfUnit(GltfUnit),
+    /// The plastic the weight estimate of models assumes.
+    Filament(Filament),
     /// Free orbit in the 3D views.
     FreeOrbit(bool),
     /// The 3D mouse settings, as a whole.
@@ -289,7 +291,7 @@ fn preview(ui: &mut Ui, config: &Config, changes: &mut Vec<SettingsChange>) {
     }
 }
 
-/// How model files without a fixed unit are read.
+/// How model files without a fixed unit are read, and the plastic of the weight estimate.
 fn models(ui: &mut Ui, config: &Config, changes: &mut Vec<SettingsChange>) {
     row(ui, &t!("settings.gltf_unit"), |ui| {
         let mut unit = config.gltf_unit;
@@ -301,6 +303,14 @@ fn models(ui: &mut Ui, config: &Config, changes: &mut Vec<SettingsChange>) {
             changes.push(SettingsChange::GltfUnit(unit));
         }
         hint(ui, t!("settings.gltf_unit_hint"));
+    });
+    row(ui, &t!("settings.filament"), |ui| {
+        let mut filament = config.filament;
+        let options: Vec<(Filament, String)> = Filament::ALL.iter().map(|f| (*f, f.name().to_owned())).collect();
+        if segmented(ui, &mut filament, &options) {
+            changes.push(SettingsChange::Filament(filament));
+        }
+        hint(ui, t!("settings.filament_hint"));
     });
 }
 
@@ -651,6 +661,7 @@ impl Category {
             }
             Category::ModelsUnits => {
                 put(config.gltf_unit != d.gltf_unit, SettingsChange::GltfUnit(d.gltf_unit));
+                put(config.filament != d.filament, SettingsChange::Filament(d.filament));
                 put(config.display_units != d.display_units, SettingsChange::DisplayUnits(d.display_units));
                 put(config.model_units != d.model_units, SettingsChange::ModelUnits(d.model_units));
             }
@@ -933,6 +944,7 @@ fn changes_towards(config: &Config, target: &Config) -> Vec<SettingsChange> {
     put(c.spacemouse != t.spacemouse, &|| SettingsChange::SpaceMouse(t.spacemouse.clone()));
     // Models & Units
     put(c.gltf_unit != t.gltf_unit, &|| SettingsChange::GltfUnit(t.gltf_unit));
+    put(c.filament != t.filament, &|| SettingsChange::Filament(t.filament));
     put(c.display_units != t.display_units, &|| SettingsChange::DisplayUnits(t.display_units));
     put(c.model_units != t.model_units, &|| SettingsChange::ModelUnits(t.model_units));
     // Programs and printers
