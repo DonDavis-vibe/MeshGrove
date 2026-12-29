@@ -7,8 +7,8 @@
 //! at the pointer from 0.7 s on and `MESHGROVE_WHEEL=dy` turns the mouse wheel there for half a second after 1 s.
 //! `MESHGROVE_CLICKS=x,y;x,y;…` clicks those points one after the other, from 3 s on, every 0.8 s
 //! (`x,y*2` double-clicks, `x,y*r` right-clicks, `x,y*s` clicks with Shift held), and `MESHGROVE_TYPE=text` types the text after the last click; steps
-//! separated by `|` follow half a second apart, `{enter}`, `{down}`, `{left}`, `{right}`, `{esc}` and `{w}` press those keys,
-//! `{undo}` and `{redo}` Ctrl+Z and Ctrl+Y,
+//! separated by `|` follow half a second apart, `{enter}`, `{down}`, `{left}`, `{right}`, `{esc}`, `{space}`, `{w}`, `{b}` and the
+//! digits `{0}` … `{9}` press those keys, `{undo}` and `{redo}` Ctrl+Z and Ctrl+Y,
 //! `{click x,y}` clicks there (to click after typing), `{rclick x,y}` right-clicks, `{wheel dy}` turns
 //! the wheel at the pointer, `{copy}`, `{cut}` and `{paste}` are Ctrl+C, Ctrl+X and Ctrl+V;
 //! `{press x,y}`, `{move x,y}` and `{release}` drag with the left button, `{rpress x,y}` instead
@@ -253,9 +253,16 @@ impl ScreenshotHook {
                 "{right}" => Some((egui::Key::ArrowRight, none)),
                 "{esc}" => Some((egui::Key::Escape, none)),
                 "{w}" => Some((egui::Key::W, none)),
+                "{b}" => Some((egui::Key::B, none)),
+                "{space}" => Some((egui::Key::Space, none)),
                 "{undo}" => Some((egui::Key::Z, egui::Modifiers::COMMAND)),
                 "{redo}" => Some((egui::Key::Y, egui::Modifiers::COMMAND)),
-                _ => None,
+                _ => step
+                    .strip_prefix('{')
+                    .and_then(|s| s.strip_suffix('}'))
+                    .and_then(|s| s.parse::<u8>().ok())
+                    .and_then(|digit| egui::Key::from_name(&digit.to_string()))
+                    .map(|key| (key, none)),
             };
             let point = |s: &str| {
                 let (x, y) = s.strip_suffix('}')?.split_once(',')?;

@@ -1,13 +1,24 @@
 //! The small marks the kit asks its host to paint: window captions, badges, pin, cross, the
-//! path separator. Plain artwork, taken over from LightGrove's `glyphs.rs`; the 3D view compass,
-//! the agent pointer and a one-ink brand mark are not used by Meshgrove and draw nothing.
+//! path separator, the ends of the 3D view compass's axes. Plain artwork, taken over from
+//! LightGrove's `glyphs.rs` (the compass's drawn anew); the agent pointer and a one-ink brand mark
+//! are not used by Meshgrove and draw nothing.
 use egui::{Color32, Painter, Pos2, Rect, Stroke, Ui, pos2, vec2};
 use solidcraft_theme::Tokens;
 use solidcraft_ui_kit::icons::glyphs::Glyphs;
 use solidcraft_ui_kit::window_chrome::Caption;
 
-pub static GLYPHS: Glyphs =
-    Glyphs { transport, caption, badge, pin, cross, breadcrumb, axis_tip, axis_radius: 0.0, pointer, brand_mark };
+pub static GLYPHS: Glyphs = Glyphs {
+    transport,
+    caption,
+    badge,
+    pin,
+    cross,
+    breadcrumb,
+    axis_tip,
+    axis_radius: AXIS_RADIUS,
+    pointer,
+    brand_mark,
+};
 
 fn triangle(p: &Painter, c: Pos2, dir: f32, half: f32, col: Color32) {
     let points = vec![
@@ -100,9 +111,42 @@ fn breadcrumb(p: &Painter, c: Pos2, col: Color32) {
     p.line_segment([pos2(c.x + 2.0, c.y), pos2(c.x - 2.0, c.y + 4.0)], s);
 }
 
+/// The round end of a compass axis, in points: also where a click takes it.
+const AXIS_RADIUS: f32 = 8.0;
+
+/// An end of the view compass's axes, as 3D programs draw them: X red, Y green, Z blue; the
+/// positive ends a filled disc with the letter on a line from the centre, the negative ones a
+/// ring (their letter shows under the pointer); ends turned away from the viewer paler.
 // The kit's glyph table fixes this signature.
 #[allow(clippy::too_many_arguments)]
-fn axis_tip(_: &Painter, _: Pos2, _: &str, _: [f64; 3], _: Pos2, _: f64, _: bool, _: Tokens, _: f32) {}
+fn axis_tip(p: &Painter, c: Pos2, name: &str, _: [f64; 3], at: Pos2, depth: f64, hovered: bool, t: Tokens, scale: f32) {
+    let negative = name.starts_with('-');
+    let letter = name.trim_start_matches('-').to_uppercase();
+    let color = match letter.as_str() {
+        "X" => Color32::from_rgb(0xE8, 0x4A, 0x4F),
+        "Y" => Color32::from_rgb(0x6C, 0xC0, 0x3C),
+        _ => Color32::from_rgb(0x3E, 0x8E, 0xEA),
+    };
+    let away = if depth < -0.05 { 0.55 } else { 1.0 };
+    let color = color.gamma_multiply(away);
+    let radius = AXIS_RADIUS * scale;
+    if !negative {
+        p.line_segment([c, at], Stroke::new(2.0 * scale, color));
+    }
+    if negative && !hovered {
+        p.circle(at, radius - 1.0 * scale, color.gamma_multiply(0.25), Stroke::new(1.5 * scale, color));
+    } else {
+        p.circle_filled(at, radius, color);
+    }
+    if hovered {
+        p.circle_stroke(at, radius + 1.5 * scale, Stroke::new(1.5 * scale, t.text));
+    }
+    if !negative || hovered {
+        let text = if negative { format!("−{letter}") } else { letter };
+        let size = if negative { 8.5 } else { 10.0 } * scale;
+        p.text(at, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(size), Color32::from_gray(20));
+    }
+}
 
 fn pointer(_: &Painter, _: Pos2) {}
 

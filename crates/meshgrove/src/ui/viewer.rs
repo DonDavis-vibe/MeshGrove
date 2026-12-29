@@ -6,14 +6,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, bounded};
-use egui::{Color32, PointerButton, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Color32, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use glam::{Vec2, Vec3};
 use meshgrove_core::bvh::Bvh;
-use meshgrove_core::config::PreviewQuality;
+use meshgrove_core::config::{PreviewQuality, ViewerOptions};
+use meshgrove_core::printer::{Fit, Printer};
 use meshgrove_core::spacemouse::CameraMotion;
 use meshgrove_core::{Aabb, Kind};
-use meshgrove_render::{Framing, GpuMesh, Renderer, ViewParams, project_point, view_ray};
+use meshgrove_render::{Framing, GpuMesh, Renderer, ViewParams, project_point, view_projection, view_ray};
 
+use super::bed::{self, PlacedBed, Screen};
 use super::offscreen::{OffscreenView, pixel_size};
 use super::paint::{self, Action, Gestures, Outbox, Tool};
 use crate::i18n;
@@ -132,6 +134,15 @@ struct Light {
 /// A mesh's corners, three per triangle.
 type Soup = Arc<Vec<[f32; 3]>>;
 
+/// What a view of model files follows from the settings (a plugin's view has none of it).
+struct FileView {
+    /// The user's printers, the main one first.
+    printers: Vec<Printer>,
+    options: ViewerOptions,
+    /// The user changed the options here: they wait for [`ModelViewer::take_options`].
+    changed: bool,
+}
+
 pub struct ModelViewer {
     mesh: Option<Arc<GpuMesh>>,
     source: Option<MeshSource>,
@@ -163,8 +174,13 @@ pub struct ModelViewer {
     preset: usize,
     /// Free orbit: also turn about the view axis and over the poles.
     free_orbit: bool,
-    /// A printer bed (x, y in mm) drawn under the model, centred.
+    /// A plugin's printer bed (x, y in mm) drawn under the model, centred.
     bed: Option<[f32; 2]>,
+    /// The printers and the bed and compass settings of a view of model files.
+    file_view: Option<FileView>,
+    /// The bed under the model (a plugin's, or a printer's in a view of model files), worked out
+    /// for the model with these bounds.
+    placed: Option<(Aabb, Option<PlacedBed>)>,
     /// The space the model is meant to fit, in the mesh's recentred coordinates: drawn as a
     /// coloured frame and kept in the picture.
     frame: Option<Aabb>,
@@ -235,6 +251,8 @@ impl ModelViewer {
             tools_right: false,
             bar_drawn: 0.0,
             bed: None,
+            file_view: None,
+            placed: None,
             frame: None,
             frame_shown: true,
             fit_model: false,
@@ -317,7 +335,92 @@ impl ModelViewer {
     /// A printer bed (x, y in mm) under the model, centred on it; `None`: none.
     #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
     pub fn set_bed(&mut self, bed: Option<[f32; 2]>) {
-        self.bed = bed.filter(|b| b[0] > 0.0 && b[1] > 0.0);
+        let bed = bed.filter(|b| b[0] > 0.0 && b[1] > 0.0);
+        if self.bed != bed {
+            self.bed = bed;
+            self.placed = None;
+        }
+    }
+
+    /// Makes this a view of model files, following the settings: the user's printers (the main
+    /// one first) and what shows besides the model (the bed, the compass). Call it every frame
+    /// before [`ModelViewer::ui`]; what the user changes here comes back by
+    /// [`ModelViewer::take_options`].
+    pub fn follow_options(&mut self, printers: &[Printer], options: &ViewerOptions) {
+        match &mut self.file_view {
+            Some(view) if view.printers == printers && view.options == *options => return,
+            Some(view) => {
+                view.printers = printers.to_vec();
+                view.options = options.clone();
+            }
+            None => {
+                self.file_view =
+                    Some(FileView { printers: printers.to_vec(), options: options.clone(), changed: false });
+            }
+        }
+        // The bed may come, go or change, and the camera with it.
+        self.placed = None;
+        self.dirty = true;
+    }
+
+    /// The options as the user changed them in this view (its menus, its keys) since the last
+    /// call: for the settings.
+    pub fn take_options(&mut self) -> Option<ViewerOptions> {
+        let view = self.file_view.as_mut().filter(|v| v.changed)?;
+        view.changed = false;
+        Some(view.options.clone())
+    }
+
+    /// Changes the options of a view of model files as the user asked.
+    fn change_options(&mut self, change: impl FnOnce(&mut ViewerOptions)) {
+        let Some(view) = &mut self.file_view else { return };
+        change(&mut view.options);
+        view.changed = true;
+        self.placed = None;
+        self.dirty = true;
+    }
+
+    /// Shows or hides the print bed (the B key) in a view of model files.
+    pub fn toggle_bed(&mut self) {
+        self.change_options(|o| o.bed = !o.bed);
+    }
+
+    /// Shows standard view `index` of [`PRESETS`] (see [`pressed_view`]).
+    pub fn show_preset(&mut self, index: usize) {
+        if let Some(preset) = PRESETS.get(index) {
+            self.view = self.looking_from(preset.azimuth, preset.elevation);
+            self.dirty = true;
+        }
+    }
+
+    /// The bed under a model with the bounds `model`: the plugin's, or in a view of model files
+    /// the bed of the printer the settings choose, while it is shown.
+    fn bed_for(&self, model: &Aabb) -> Option<PlacedBed> {
+        if let Some(size) = self.bed {
+            return Some(PlacedBed::plate(size, model));
+        }
+        let view = self.file_view.as_ref().filter(|v| v.options.bed)?;
+        let size = model.size().to_array();
+        let (printer, fit) = bed::choose(size, &view.printers, view.options.bed_printer.as_deref())?;
+        Some(PlacedBed::of(printer, fit, model))
+    }
+
+    /// Works out the bed under the model, once for its bounds.
+    fn place_bed(&mut self, model: Aabb) {
+        if self.placed.as_ref().is_none_or(|(bounds, _)| *bounds != model) {
+            self.placed = Some((model, self.bed_for(&model)));
+        }
+    }
+
+    /// The bed under the model with the bounds `model`, as worked out for them.
+    fn placed_bed(&self, model: &Aabb) -> Option<&PlacedBed> {
+        self.placed.as_ref().filter(|(bounds, _)| bounds == model).and_then(|(_, bed)| bed.as_ref())
+    }
+
+    /// The printer's bed the camera keeps in the picture with the model (a plugin's bed it
+    /// leaves to run out of it).
+    fn fitted_bed(&self, model: &Aabb) -> Option<&PlacedBed> {
+        self.placed_bed(model).filter(|_| self.bed.is_none())
     }
 
     /// The space the model is meant to fit (in the mesh's recentred coordinates), drawn as a
@@ -379,6 +482,14 @@ impl ModelViewer {
         let fitted = match self.shown_frame().filter(|_| !self.fit_model) {
             Some(f) => Aabb { min: model.min.min(f.min), max: model.max.max(f.max) },
             None => model,
+        };
+        // The whole bed, as a slicer shows it.
+        let fitted = match self.fitted_bed(&model) {
+            Some(bed) => {
+                let plate = bed.plate_bounds();
+                Aabb { min: fitted.min.min(plate.min), max: fitted.max.max(plate.max) }
+            }
+            None => fitted,
         };
         if self.dimensions.is_empty() {
             return fitted;
@@ -528,10 +639,8 @@ impl ModelViewer {
             match button {
                 0 => self.reset_view(),
                 1 => {
-                    let &(_, azimuth_deg, elevation_deg) = &PRESETS[self.preset % PRESETS.len()];
+                    self.show_preset(self.preset % PRESETS.len());
                     self.preset += 1;
-                    self.view = self.looking_from(azimuth_deg, elevation_deg);
-                    self.dirty = true;
                 }
                 _ => {}
             }
@@ -588,11 +697,11 @@ impl ModelViewer {
             return message;
         };
         if let Some(key) = self.scripted_view.take()
-            && let Some(&(_, az, el)) = PRESETS.iter().find(|(k, ..)| *k == key)
+            && let Some(index) = PRESETS.iter().position(|p| p.label == key)
         {
-            self.view = self.looking_from(az, el);
-            self.dirty = true;
+            self.show_preset(index);
         }
+        self.place_bed(mesh.bounds);
         let (w, h) = pixel_size(ui.ctx(), rect);
         if w < 8 || h < 8 {
             return message;
@@ -615,12 +724,14 @@ impl ModelViewer {
                 self.offscreen.render_fitted(rs, renderer, &mesh, &self.fitted(&mesh), &self.view);
             }
         }
-        self.paint_bed(ui, &mesh, rect);
+        self.paint_bed(ui, &mesh, rect, false);
         self.paint_frame(ui, &mesh, rect, false);
         self.offscreen.paint(ui.painter(), rect);
+        self.paint_bed(ui, &mesh, rect, true);
         self.paint_frame(ui, &mesh, rect, true);
 
-        if response.clicked() && self.measure.is_some() {
+        let on_compass = response.interact_pointer_pos().is_some_and(|at| self.over_compass(rect, at));
+        if response.clicked() && self.measure.is_some() && !on_compass {
             self.pick(&mesh, rect, response.interact_pointer_pos());
         }
         if !self.scripted_picks.is_empty() && self.measure.as_ref().is_some_and(|m| m.triangles.is_some()) {
@@ -640,6 +751,8 @@ impl ModelViewer {
         {
             message = Some(m);
         }
+        self.bed_switch(ui, rect, &mesh);
+        self.compass(ui, rect, &response);
         message
     }
 
@@ -654,7 +767,8 @@ impl ModelViewer {
         if response.hovered() {
             self.zoom(ui.input(|i| i.smooth_scroll_delta.y));
         }
-        if response.double_clicked() {
+        let on_compass = response.interact_pointer_pos().is_some_and(|at| self.over_compass(rect, at));
+        if response.double_clicked() && !on_compass {
             self.reset_view();
         }
     }
@@ -952,12 +1066,12 @@ impl ModelViewer {
         let start = ui.cursor().min.x;
         let label = |index: usize, sign: &str| if short { sign.to_owned() } else { words[index].1.clone() };
         let views = super::menus::button(ui, &label(0, "🎥 ▾"), |ui| {
-            for &(key, az, el) in PRESETS {
-                if super::menus::item(ui, "camera", &t!(key)) {
-                    self.view = self.looking_from(az, el);
-                    self.dirty = true;
+            for (index, preset) in PRESETS.iter().enumerate() {
+                if super::menus::item_key(ui, "camera", &t!(preset.label), preset.key.name()) {
+                    self.show_preset(index);
                 }
             }
+            self.view_options_menu(ui);
         });
         if short {
             views.response.on_hover_text(t!("viewer.views"));
@@ -1093,36 +1207,125 @@ impl ModelViewer {
         measure.points.push(origin + dir * t);
     }
 
-    /// The bed under the model (behind the picture of it), with a line every 50 mm.
-    fn paint_bed(&self, ui: &Ui, mesh: &GpuMesh, rect: Rect) {
-        let Some([bx, by]) = self.bed else { return };
-        let z = mesh.bounds.min.z;
-        let bounds = self.fitted(mesh);
-        let to_screen = |x: f32, y: f32| {
-            project_point(&bounds, &self.view, rect.aspect_ratio(), Vec3::new(x, y, z))
-                .map(|n| pos2(rect.center().x + n.x * rect.width() * 0.5, rect.center().y - n.y * rect.height() * 0.5))
+    /// The bed under the model: what lies behind the picture of the model (`front` false) or in
+    /// front of it.
+    fn paint_bed(&self, ui: &Ui, mesh: &GpuMesh, rect: Rect, front: bool) {
+        let Some(bed) = self.placed_bed(&mesh.bounds) else { return };
+        let screen = Screen::new(view_projection(&self.fitted(mesh), &self.view, rect.aspect_ratio()), rect);
+        let ink = ui.visuals().widgets.noninteractive.fg_stroke.color;
+        let volume = self.bed.is_none() && self.file_view.as_ref().is_some_and(|v| v.options.build_volume);
+        bed.paint(&ui.painter_at(rect), &screen, ink, front, volume);
+    }
+
+    /// The rows the views menu of a view of model files adds under the views: the bed, the
+    /// build volume and the compass.
+    fn view_options_menu(&mut self, ui: &mut Ui) {
+        let Some(view) = &self.file_view else { return };
+        let (mut options, no_printers) = (view.options.clone(), view.printers.is_empty());
+        super::menus::separator(ui);
+        let bed = if no_printers {
+            super::menus::step(ui, "", &t!("viewer.bed"), false, false).on_hover_text(t!("viewer.bed_no_printers"))
+        } else {
+            super::menus::check_key(ui, &t!("viewer.bed"), "B", &mut options.bed).on_hover_text(t!("viewer.bed_hint"))
         };
-        let (hx, hy) = (bx / 2.0, by / 2.0);
-        let corners: Option<Vec<Pos2>> =
-            [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)].into_iter().map(|(x, y)| to_screen(x, y)).collect();
-        let Some(corners) = corners else { return };
-        let painter = ui.painter_at(rect);
-        let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
-        painter.add(egui::Shape::convex_polygon(corners, line.gamma_multiply(0.25), Stroke::new(1.0, line)));
-        let fine = Stroke::new(0.5, line.gamma_multiply(0.6));
-        let mut x = -hx + 50.0;
-        while x < hx {
-            if let (Some(a), Some(b)) = (to_screen(x, -hy), to_screen(x, hy)) {
-                painter.line_segment([a, b], fine);
-            }
-            x += 50.0;
+        let volume = super::menus::check_key(ui, &t!("viewer.build_volume"), "", &mut options.build_volume)
+            .on_hover_text(t!("viewer.build_volume_hint"));
+        let compass = super::menus::check_key(ui, &t!("viewer.compass"), "", &mut options.compass)
+            .on_hover_text(t!("viewer.compass_hint"));
+        if bed.changed() || volume.changed() || compass.changed() {
+            self.change_options(|o| *o = options);
         }
-        let mut y = -hy + 50.0;
-        while y < hy {
-            if let (Some(a), Some(b)) = (to_screen(-hx, y), to_screen(hx, y)) {
-                painter.line_segment([a, b], fine);
+    }
+
+    /// The printer under the model and the quick switch to another one: a small button in the
+    /// bottom left corner while the bed shows (not while measuring, whose result stands there).
+    fn bed_switch(&mut self, ui: &mut Ui, rect: Rect, mesh: &GpuMesh) {
+        if !self.tools || self.measure.is_some() || self.bed.is_some() {
+            return;
+        }
+        let (Some(view), Some(bed)) = (&self.file_view, self.placed_bed(&mesh.bounds)) else { return };
+        let mark = match bed.fit {
+            Fit::Fits => String::new(),
+            Fit::Rotated(angle) => format!(" ↻ {}°", super::details::angle(angle)),
+            Fit::TooBig(_) => " ✖".to_owned(),
+        };
+        let hint = super::details::fit_text(bed.fit, &bed.name);
+        let height = solidcraft_theme::Tokens::get().control_height;
+        let room = Rect::from_min_size(
+            pos2(rect.left() + 6.0, rect.bottom() - 6.0 - height),
+            vec2(rect.width() - 12.0, height),
+        );
+        let mut child = ui
+            .new_child(egui::UiBuilder::new().max_rect(room).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let full = format!("🖶 {}{mark} ▾", bed.name);
+        let label = if super::settings_kit::bar_button_width(&child, &full) <= room.width() {
+            full
+        } else {
+            format!("🖶{mark} ▾")
+        };
+        let (mut chosen, printers) = (view.options.bed_printer.clone(), &view.printers);
+        let size = mesh.bounds.size().to_array();
+        let menu = super::menus::button(&mut child, &label, |ui| {
+            let auto = bed::choose(size, printers, None).map(|(p, _)| p.name.clone()).unwrap_or_default();
+            let mut picked = super::menus::choice(ui, &mut chosen, None, "", &t!("viewer.bed_auto", printer = auto));
+            super::menus::separator(ui);
+            for p in printers {
+                let volume = crate::i18n::compact_size([p.x, p.y, p.z]);
+                picked |= super::menus::choice_noted(ui, &mut chosen, Some(p.name.clone()), &p.name, &volume);
             }
-            y += 50.0;
+            picked
+        });
+        menu.response.on_hover_text(hint);
+        if menu.inner == Some(true) {
+            self.change_options(|o| o.bed_printer = chosen);
+        }
+    }
+
+    /// Where the compass stands in a view filling `rect`, while it shows: in the top right
+    /// corner, under the row of buttons, in a view of model files large enough for it.
+    fn compass_centre(&self, rect: Rect) -> Option<Pos2> {
+        let shown = self.tools
+            && self.painting.is_none()
+            && self.file_view.as_ref().is_some_and(|v| v.options.compass)
+            && rect.width() >= COMPASS_ROOM.x
+            && rect.height() >= COMPASS_ROOM.y;
+        let top = rect.top() + 6.0 + solidcraft_theme::Tokens::get().control_height + 8.0;
+        shown.then(|| pos2(rect.right() - 8.0 - COMPASS_RADIUS, top + COMPASS_RADIUS))
+    }
+
+    /// Whether `at` is on the compass (its circle or its home button): a click there is the
+    /// compass's.
+    fn over_compass(&self, rect: Rect, at: Pos2) -> bool {
+        self.compass_centre(rect).is_some_and(|c| {
+            c.distance(at) <= COMPASS_RADIUS
+                || Rect::from_center_size(c - vec2(37.0, 37.0), vec2(28.0, 28.0)).contains(at)
+        })
+    }
+
+    /// The view compass from the kit: a click on an axis looks from there, its home button
+    /// goes back to the angled view. Dragging on it turns the model as anywhere in the view.
+    fn compass(&mut self, ui: &mut Ui, rect: Rect, response: &egui::Response) {
+        use solidcraft_ui_kit::view_compass::{self, Compass, ViewAction, ViewAxes};
+        let Some(centre) = self.compass_centre(rect) else { return };
+        let (to_eye, right, up, _) = self.view.axes();
+        let axis = |v: Vec3| v.as_dvec3().to_array();
+        let compass = Compass {
+            clip: rect,
+            centre,
+            axes: ViewAxes { right: axis(right), up: axis(up), back: axis(to_eye) },
+            hover: response.hover_pos(),
+            orbiting: response.dragged(),
+            snap_hint: false,
+            home_label: t!("viewer.view_iso").into_owned(),
+        };
+        match ui.push_id("view-compass", |ui| view_compass::show(ui, &compass)).inner {
+            Some(ViewAction::Snap { axis, .. }) => {
+                if let Some(index) = preset_from(axis) {
+                    self.show_preset(index);
+                }
+            }
+            Some(ViewAction::Home) => self.reset_view(),
+            None => {}
         }
     }
 
@@ -1338,16 +1541,57 @@ fn frame_exceeded(frame: &Aabb, model: &Aabb) -> [bool; 6] {
     })
 }
 
-/// Standard views: (label key, azimuth, elevation).
-const PRESETS: &[(&str, f32, f32)] = &[
-    ("viewer.view_iso", 30.0, 25.0),
-    ("viewer.view_front", 0.0, 0.0),
-    ("viewer.view_back", 180.0, 0.0),
-    ("viewer.view_left", -90.0, 0.0),
-    ("viewer.view_right", 90.0, 0.0),
-    ("viewer.view_top", 0.0, 89.5),
-    ("viewer.view_bottom", 0.0, -89.5),
+/// A standard view.
+struct Preset {
+    /// The key of its name in the locale files.
+    label: &'static str,
+    azimuth: f32,
+    elevation: f32,
+    /// Its key, as the slicers (OrcaSlicer, Bambu Studio, PrusaSlicer) have it.
+    key: Key,
+}
+
+/// The standard views, in the order of the menu.
+const PRESETS: &[Preset] = &[
+    Preset { label: "viewer.view_iso", azimuth: 30.0, elevation: 25.0, key: Key::Num0 },
+    Preset { label: "viewer.view_front", azimuth: 0.0, elevation: 0.0, key: Key::Num3 },
+    Preset { label: "viewer.view_back", azimuth: 180.0, elevation: 0.0, key: Key::Num4 },
+    Preset { label: "viewer.view_left", azimuth: -90.0, elevation: 0.0, key: Key::Num5 },
+    Preset { label: "viewer.view_right", azimuth: 90.0, elevation: 0.0, key: Key::Num6 },
+    Preset { label: "viewer.view_top", azimuth: 0.0, elevation: 89.5, key: Key::Num1 },
+    Preset { label: "viewer.view_bottom", azimuth: 0.0, elevation: -89.5, key: Key::Num2 },
 ];
+
+/// The standard view whose key (0–6, also on the number pad) was pressed this frame, without
+/// Ctrl: its place in [`PRESETS`], for [`ModelViewer::show_preset`]. The key is used up.
+pub fn pressed_view(input: &mut egui::InputState) -> Option<usize> {
+    PRESETS.iter().position(|p| input.consume_key(Modifiers::NONE, p.key))
+}
+
+/// Whether the key that shows and hides the print bed (B) was pressed this frame; used up.
+pub fn pressed_bed(input: &mut egui::InputState) -> bool {
+    input.consume_key(Modifiers::NONE, Key::B)
+}
+
+/// The standard view that looks from the side an axis of the compass points to (`"-y"`: the
+/// front).
+fn preset_from(axis: &str) -> Option<usize> {
+    let label = match axis {
+        "x" => "viewer.view_right",
+        "-x" => "viewer.view_left",
+        "y" => "viewer.view_back",
+        "-y" => "viewer.view_front",
+        "z" => "viewer.view_top",
+        "-z" => "viewer.view_bottom",
+        _ => return None,
+    };
+    PRESETS.iter().position(|p| p.label == label)
+}
+
+/// The kit's compass is this large (the radius of its circle, in points)...
+const COMPASS_RADIUS: f32 = 49.5;
+/// ...so it shows in views at least this large.
+const COMPASS_ROOM: egui::Vec2 = vec2(360.0, 300.0);
 
 /// Turning the model must not zoom or shift it: fixed pivot and distance.
 /// Full deflection of the 3D mouse turns the model this fast (degrees per second)...
@@ -1438,6 +1682,94 @@ mod tests {
         assert_eq!(viewer.shown_frame(), Some(volume), "the frame is still drawn");
         viewer.set_fit_model(false);
         assert_eq!(viewer.fitted_bounds(model), volume);
+    }
+
+    fn printer(name: &str, side: f32) -> Printer {
+        Printer {
+            name: name.into(),
+            x: side,
+            y: side,
+            z: side,
+            nozzle: None,
+            materials: Vec::new(),
+            gcode_names: Vec::new(),
+        }
+    }
+
+    /// With the bed on, the camera keeps the whole plate of the printer the model fits on in the
+    /// picture; switching it (the B key, the menus) goes back to the owner once, for the
+    /// settings. A plugin's bed is drawn but left to run out of the picture, and its view has no
+    /// options.
+    #[test]
+    fn the_bed_of_the_printer_the_model_fits_on_comes_into_the_picture() {
+        let printers = [printer("Bambu Lab A1 mini", 180.0), printer("Anycubic Kobra S1", 250.0)];
+        let model = Aabb { min: Vec3::new(-100.0, -15.0, -10.0), max: Vec3::new(100.0, 15.0, 10.0) };
+        let mut viewer = ModelViewer::new();
+        viewer.follow_options(&printers, &ViewerOptions::default());
+        viewer.place_bed(model);
+        assert_eq!(viewer.fitted_bounds(model), model, "no bed at first");
+        viewer.toggle_bed();
+        let options = viewer.take_options().expect("the switch goes to the settings");
+        assert!(options.bed);
+        assert!(viewer.take_options().is_none(), "once");
+        viewer.place_bed(model);
+        let fitted = viewer.fitted_bounds(model);
+        assert!(fitted.size().x >= 250.0 && fitted.size().y >= 250.0, "the Kobra S1's plate: {fitted:?}");
+        assert_eq!(fitted.min.z, -10.0, "the model stands on it");
+        assert_eq!(viewer.placed_bed(&model).map(|b| b.name.as_str()), Some("Anycubic Kobra S1"));
+        // The settings choose the A1 mini: the model only fits turned on it.
+        viewer.follow_options(&printers, &ViewerOptions { bed_printer: Some("Bambu Lab A1 mini".into()), ..options });
+        viewer.place_bed(model);
+        let bed = viewer.placed_bed(&model).unwrap();
+        assert_eq!(bed.name, "Bambu Lab A1 mini");
+        assert!(matches!(bed.fit, Fit::Rotated(_)) && bed.turn_deg > 0.0);
+
+        let mut plugin = ModelViewer::new();
+        plugin.set_bed(Some([256.0, 256.0]));
+        plugin.place_bed(model);
+        assert!(plugin.placed_bed(&model).is_some());
+        assert_eq!(plugin.fitted_bounds(model), model);
+        plugin.toggle_bed();
+        assert!(plugin.take_options().is_none());
+    }
+
+    /// 0–6 as in the slicers (also with Shift, not with Ctrl, which switches the gallery) and the
+    /// compass's axes show the standard views; B switches the bed.
+    #[test]
+    fn keys_and_compass_show_the_standard_views() {
+        let ctx = egui::Context::default();
+        let key =
+            |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let pressed = |events: Vec<egui::Event>| {
+            let mut out = (None, false);
+            let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                out = (ui.input_mut(pressed_view), ui.input_mut(pressed_bed));
+            });
+            output.textures_delta.clear();
+            out
+        };
+        let name = |index: Option<usize>| index.map(|i| PRESETS[i].label);
+        assert_eq!(name(pressed(vec![key(Key::Num3, Modifiers::NONE)]).0), Some("viewer.view_front"));
+        assert_eq!(name(pressed(vec![key(Key::Num1, Modifiers::NONE)]).0), Some("viewer.view_top"));
+        assert_eq!(name(pressed(vec![key(Key::Num0, Modifiers::NONE)]).0), Some("viewer.view_iso"));
+        assert_eq!(pressed(vec![key(Key::Num1, Modifiers::COMMAND)]), (None, false), "Ctrl+1 is the tiles'");
+        assert_eq!(pressed(vec![key(Key::Num7, Modifiers::NONE)]), (None, false));
+        assert_eq!(pressed(vec![key(Key::B, Modifiers::NONE)]), (None, true));
+        let keys: Vec<&str> = PRESETS.iter().map(|p| p.key.name()).collect();
+        assert_eq!(keys, ["0", "3", "4", "5", "6", "1", "2"]);
+
+        // Each axis of the compass looks from its side.
+        let mut viewer = ModelViewer::new();
+        for axis in ["x", "-x", "y", "-y", "z", "-z"] {
+            viewer.show_preset(preset_from(axis).unwrap());
+            let towards: Vec3 = solidcraft_ui_kit::view_compass::AXES
+                .iter()
+                .find(|(n, _)| *n == axis)
+                .map(|(_, d)| Vec3::new(d[0] as f32, d[1] as f32, d[2] as f32))
+                .unwrap();
+            assert!(viewer.view.axes().0.dot(towards) > 0.99, "{axis}: {:?}", viewer.view.axes().0);
+        }
+        assert_eq!(preset_from("w"), None);
     }
 
     /// What the user turned stays while a model grows and once it is whole; another model

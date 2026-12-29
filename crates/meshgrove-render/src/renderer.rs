@@ -596,8 +596,15 @@ pub fn view_ray(bounds: &Aabb, view: &ViewParams, aspect: f32, ndc: Vec2) -> (Ve
 /// Where a point of the mesh (recentred coordinates) appears in the view, in NDC (y up);
 /// `None` when it is behind the camera.
 pub fn project_point(bounds: &Aabb, view: &ViewParams, aspect: f32, point: Vec3) -> Option<Vec2> {
-    let clip = Camera::fit(bounds, view, aspect).view_proj * point.extend(1.0);
+    let clip = view_projection(bounds, view, aspect) * point.extend(1.0);
     (clip.w > 1e-6).then(|| Vec2::new(clip.x / clip.w, clip.y / clip.w))
+}
+
+/// The matrix that takes the mesh's recentred coordinates into clip space, for the camera
+/// [`Renderer::draw_fitted`] uses with these `bounds`: for drawing many points over the picture
+/// with one fit of the camera.
+pub fn view_projection(bounds: &Aabb, view: &ViewParams, aspect: f32) -> Mat4 {
+    Camera::fit(bounds, view, aspect).view_proj
 }
 
 /// Uploads a mesh; needs no window, so it can run on a background thread.
@@ -905,6 +912,9 @@ mod tests {
         // Straight through the centre of the view hits the pivot line.
         let (o, d) = view_ray(&b, &view, 1.5, Vec2::ZERO);
         assert!((o + d * (b.center() - o).dot(d) - b.center()).length() < 1e-2);
+        // The matrix for many points puts them where the camera draws them.
+        let clip = view_projection(&b, &view, 1.5) * corner.extend(1.0);
+        assert!((Vec2::new(clip.x, clip.y) / clip.w - ndc).length() < 1e-5);
     }
 
     #[test]
