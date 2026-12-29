@@ -3084,8 +3084,10 @@ static PREVIEW_PANEL: std::sync::LazyLock<egui::Id> = std::sync::LazyLock::new(|
 impl App {
     fn pane_places(&mut self, ui: &mut Ui) {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        let active_tags =
-            if matches!(self.view, View::Search(_)) { query::parse(&self.search).tags } else { Vec::new() };
+        let searched = if matches!(self.view, View::Search(_)) { query::parse(&self.search).tags } else { Vec::new() };
+        // A search for one of several tags (`tag:a,b`) stays one when tags are added in the sidebar.
+        let tags_any = matches!(searched.as_slice(), [one] if one.len() > 1);
+        let active_tags: Vec<String> = searched.into_iter().flatten().collect();
         let info = LibraryInfo {
             tags: &self.all_tags,
             duplicate_groups: self.duplicate_groups,
@@ -3100,6 +3102,7 @@ impl App {
                 _ => None,
             },
             active_tags: &active_tags,
+            tags_any,
             has_index: self.index.is_some(),
             tag_style: &self.tag_style,
             flat_tags: self.config.flat_tag_list,
@@ -3124,13 +3127,7 @@ impl App {
                 self.save_config();
                 self.library.set_roots(self.config.library_roots.clone());
             }
-            Some(SidebarAction::SearchTags(tags)) => {
-                let terms: Vec<String> = tags
-                    .iter()
-                    .map(|t| if t.contains(' ') { format!("tag:\"{t}\"") } else { format!("tag:{t}") })
-                    .collect();
-                self.search_library(terms.join(" "));
-            }
+            Some(SidebarAction::SearchTags(tags, any)) => self.search_library(query::tag_search(&tags, any)),
             Some(SidebarAction::ShowDuplicates) => self.show_duplicates(),
             Some(SidebarAction::ShowInbox) => self.show_inbox(),
             Some(SidebarAction::ShowImport) => {

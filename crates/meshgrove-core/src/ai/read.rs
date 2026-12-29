@@ -215,7 +215,7 @@ fn summary(cx: &Context, row: &Row, facts: &Facts) -> ModelSummary {
 /// The SQL conditions of a filter, always within the scope.
 fn filter_sql(cx: &Context, f: &ModelFilter, args: &mut Vec<String>) -> ToolResult<String> {
     let mut q = f.q.as_deref().map(query::parse).unwrap_or_default();
-    q.tags.extend(f.tags_all.iter().map(|t| t.trim().to_lowercase()));
+    q.tags.extend(f.tags_all.iter().map(|t| vec![t.trim().to_lowercase()]));
     for k in &f.kinds {
         match Kind::parse(&k.trim().to_lowercase()) {
             Kind::Other | Kind::Folder => return Err(ToolError::Invalid(format!("unknown kind {k:?}"))),

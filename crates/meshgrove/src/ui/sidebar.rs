@@ -20,8 +20,8 @@ pub enum SidebarAction {
     RemoveRoot(PathBuf),
     /// Index this library folder and everything below it again.
     Rescan(PathBuf),
-    /// Library files carrying all of these tags.
-    SearchTags(Vec<String>),
+    /// Library files carrying all of these tags, or one of them (`true`).
+    SearchTags(Vec<String>, bool),
     ShowDuplicates,
     ShowInbox,
     ShowImport,
@@ -62,6 +62,8 @@ pub struct LibraryInfo<'a> {
     pub showing_list: Option<i64>,
     /// Tags the current search asks for (lower-case), highlighted.
     pub active_tags: &'a [String],
+    /// The search asks for one of them (`tag:a,b`) rather than all.
+    pub tags_any: bool,
     /// Lists and tags need the library index.
     pub has_index: bool,
     pub tag_style: &'a TagStyle,
@@ -495,6 +497,7 @@ impl Sidebar {
 /// colour dot, or as one alphabetical list. A click searches for the tag; Ctrl+click adds it to
 /// (or takes it out of) the current tag search; right-click chooses its colour.
 fn tag_groups(ui: &mut Ui, library: &LibraryInfo, folded: &[String], action: &mut Option<SidebarAction>) {
+    tag_mode(ui, library, action);
     if library.flat_tags {
         for (tag, count) in alphabetical(library.tags) {
             tag_row(ui, library, tag, *count, 0, action);
@@ -520,6 +523,29 @@ fn tag_groups(ui: &mut Ui, library: &LibraryInfo, folded: &[String], action: &mu
             *action = Some(SidebarAction::Fold(key));
         }
     }
+}
+
+/// With two or more tags searched for: whether a file needs all of them or one is enough.
+fn tag_mode(ui: &mut Ui, library: &LibraryInfo, action: &mut Option<SidebarAction>) {
+    if library.active_tags.len() < 2 {
+        return;
+    }
+    let mut any = library.tags_any;
+    let options = [(false, t!("tags.match_all").into_owned()), (true, t!("tags.match_any").into_owned())];
+    let picked = ui.horizontal(|ui| {
+        ui.add_space(SECTION_INSET);
+        super::settings_kit::segmented(ui, &mut any, &options)
+    });
+    picked.response.on_hover_text(t!("tags.match_hint"));
+    if picked.inner {
+        *action = Some(SidebarAction::SearchTags(searched_tags(library), any));
+    }
+    ui.add_space(4.0);
+}
+
+/// The tags the search asks for, as the sidebar spells them.
+fn searched_tags(library: &LibraryInfo) -> Vec<String> {
+    library.tags.iter().map(|(t, _)| t).filter(|t| library.active_tags.contains(&t.to_lowercase())).cloned().collect()
 }
 
 /// The tags sorted by name, ignoring case and accents (Ä sorts with A, ß with ss), unlike the
@@ -574,13 +600,7 @@ fn tag_row(
     if out.clicked {
         let mut wanted: Vec<String> = Vec::new();
         if ui.input(|i| i.modifiers.command) {
-            wanted = library
-                .tags
-                .iter()
-                .map(|(t, _)| t)
-                .filter(|t| library.active_tags.contains(&t.to_lowercase()))
-                .cloned()
-                .collect();
+            wanted = searched_tags(library);
             match wanted.iter().position(|t| t == tag) {
                 Some(i) => {
                     wanted.remove(i);
@@ -591,7 +611,8 @@ fn tag_row(
             wanted.push(tag.clone());
         }
         if !wanted.is_empty() {
-            *action = Some(SidebarAction::SearchTags(wanted));
+            // Ctrl+click keeps the way the tags combine: all of them, or one of them.
+            *action = Some(SidebarAction::SearchTags(wanted, library.tags_any));
         }
     }
     menus::context(&response, |ui| {

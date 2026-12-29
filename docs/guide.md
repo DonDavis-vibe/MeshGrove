@@ -263,6 +263,7 @@ type. Results come from all library folders at once.
 | `ext:3mf` (also `type:` / `typ:`) | only 3MF files; works with `stl`, `step`, `obj`, `ply`, `glb`, `zip`, `pdf`, `png` … |
 | `tag:painted` | only files with that tag |
 | `tag:"to print"` | tags with spaces |
+| `tag:garden,workshop` | files with at least one of these tags (several `tag:` must all match: `tag:garden,workshop tag:painted`) |
 | `is:fav` | favourites (also `is:favourite`, `is:favorit`) |
 | `is:printed`, `is:unprinted`, `is:failed` | printed at least once, never printed (models and G-code only), newest print failed |
 | `passt:"Kobra S1"` (also `fits:`) | fits on that printer (G-code: sliced for it) |
@@ -276,7 +277,9 @@ search* (or Esc in the field) returns to the folder.
 
 The sidebar's **TAGS** section lists every tag with its count, grouped into themes, print
 properties, state and your own. Click one to search for it; Ctrl+click adds it to the tags
-searched for, or takes it out again. *Save as collection* in the search bar keeps a search as
+searched for, or takes it out again. With two or more tags searched for, a switch *all · any of
+them* above the list decides whether a file needs every one of them or one is enough. *Save as
+collection* in the search bar keeps a search as
 a collection that stays current.
 
 **Rescan folder:** the index normally follows every change by itself. If something was missed,

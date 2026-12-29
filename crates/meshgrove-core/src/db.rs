@@ -555,12 +555,19 @@ impl Library {
                    OR f.content_hash IN (SELECT content_hash FROM notes WHERE search LIKE ?{n} ESCAPE '\\'))"
             );
         }
-        for tag in &query.tags {
-            args.push(tag.clone());
+        // One tag of each group is enough (`tag:a,b`); every group must match.
+        for group in &query.tags {
+            let names: Vec<String> = group
+                .iter()
+                .map(|tag| {
+                    args.push(tag.clone());
+                    format!("?{}", args.len())
+                })
+                .collect();
             sql += &format!(
                 " AND f.content_hash IN (SELECT ft.content_hash FROM file_tags ft JOIN tags t ON t.id = ft.tag_id
-                   WHERE t.name = ?{} COLLATE NOCASE)",
-                args.len()
+                   WHERE t.name COLLATE NOCASE IN ({}))",
+                names.join(", ")
             );
         }
         for list in &query.lists {
@@ -1275,6 +1282,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(lib.folder_preview(Path::new("/lib/3D_druck/minis"), 9).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_comma_between_tags_finds_files_with_one_of_them() {
+        let mut lib = library();
+        let minis = Path::new("/lib/3D_druck/minis");
+        for (name, hash, tags) in [
+            ("Knight.stl", "h-knight", &["bemalt", "Castle Tower"][..]),
+            ("box_lid.3mf", "h-lid", &["Castle Tower"]),
+            ("photo.jpg", "h-photo", &["Garten"]),
+        ] {
+            let meta = ThumbMeta { content_hash: Some(hash.into()), ..Default::default() };
+            lib.store_meta(&minis.join(name), "k", &meta).unwrap();
+            for tag in tags {
+                lib.tag(&[minis.join(name)], tag).unwrap();
+            }
+        }
+        let found =
+            |q: &str| -> Vec<String> { lib.search(&query::parse(q), 9).unwrap().into_iter().map(|e| e.name).collect() };
+        assert_eq!(found("tag:bemalt,garten"), ["Knight.stl", "photo.jpg"]);
+        assert_eq!(found("tag:GARTEN,nirgends"), ["photo.jpg"], "case, and tags nobody has");
+        assert_eq!(found(r#"tag:bemalt,garten tag:"castle tower""#), ["Knight.stl"], "and another tag");
+        assert_eq!(found(r#"tag:garten,"castle tower" ext:3mf"#), ["box_lid.3mf"]);
+        assert_eq!(found("tag:bemalt tag:garten"), Vec::<&str>::new(), "without the comma all are needed");
     }
 
     #[test]

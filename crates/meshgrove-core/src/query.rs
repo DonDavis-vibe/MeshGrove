@@ -1,5 +1,6 @@
 //! Library search syntax: `drache "castle tower" ext:3mf tag:pirat list:markt is:unprinted passt:"Kobra S1"`.
 //! Plain words must all appear (case-insensitive) in the file name, its folder path or its note.
+//! `tag:garten,werkstatt` asks for one of several tags; a comma in quotes belongs to the name.
 
 use crate::formats::Kind;
 
@@ -9,8 +10,9 @@ pub struct Query {
     pub terms: Vec<String>,
     /// From `ext:`/`typ:`/`type:`; empty means any kind.
     pub kinds: Vec<Kind>,
-    /// From `tag:`, lower-case.
-    pub tags: Vec<String>,
+    /// From `tag:`, lower-case: one group per `tag:`, of which one tag is enough (`tag:a,b`);
+    /// every group must match.
+    pub tags: Vec<Vec<String>>,
     /// From `list:`/`liste:`, lower-case list names.
     pub lists: Vec<String>,
     /// From `is:`.
@@ -68,7 +70,7 @@ impl Query {
 
 pub fn parse(input: &str) -> Query {
     let mut query = Query::default();
-    for token in tokens(input) {
+    for (token, parts) in tokens(input) {
         let lower = token.to_lowercase();
         if let Some((key, value)) = lower.split_once(':')
             && !value.is_empty()
@@ -85,8 +87,18 @@ pub fn parse(input: &str) -> Query {
                     }
                 }
                 "tag" => {
-                    query.tags.push(value.to_owned());
-                    continue;
+                    // The first part still has the key in front.
+                    let first = parts[0].split_once(':').map_or("", |(_, v)| v);
+                    let group: Vec<String> = std::iter::once(first)
+                        .chain(parts[1..].iter().map(String::as_str))
+                        .map(str::to_lowercase)
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    // Only commas: a word that matches nothing, like an unknown type.
+                    if !group.is_empty() {
+                        query.tags.push(group);
+                        continue;
+                    }
                 }
                 "list" | "liste" => {
                     query.lists.push(value.to_owned());
@@ -112,24 +124,45 @@ pub fn parse(input: &str) -> Query {
     query
 }
 
-/// Splits on whitespace, keeping "quoted phrases" together.
-fn tokens(input: &str) -> Vec<String> {
+/// The search for files with these tags: all of them (`tag:a tag:b`) or one of them (`tag:a,b`);
+/// names with spaces or commas in quotes.
+pub fn tag_search(tags: &[String], any: bool) -> String {
+    let name = |t: &String| if t.contains([' ', ',']) { format!("\"{t}\"") } else { t.clone() };
+    if any {
+        format!("tag:{}", tags.iter().map(name).collect::<Vec<_>>().join(","))
+    } else {
+        tags.iter().map(|t| format!("tag:{}", name(t))).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// Splits on whitespace, keeping "quoted phrases" together. Each token comes with its parts
+/// between the commas outside quotes (`tag:garten,"a,b"` → `tag:garten`, `a,b`).
+fn tokens(input: &str) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
-    let mut current = String::new();
+    let (mut current, mut parts, mut part) = (String::new(), Vec::new(), String::new());
     let mut quoted = false;
     for c in input.chars() {
         match c {
             '"' => quoted = !quoted,
             c if c.is_whitespace() && !quoted => {
                 if !current.is_empty() {
-                    out.push(std::mem::take(&mut current));
+                    parts.push(std::mem::take(&mut part));
+                    out.push((std::mem::take(&mut current), std::mem::take(&mut parts)));
                 }
             }
-            c => current.push(c),
+            c => {
+                current.push(c);
+                if c == ',' && !quoted {
+                    parts.push(std::mem::take(&mut part));
+                } else {
+                    part.push(c);
+                }
+            }
         }
     }
     if !current.trim().is_empty() {
-        out.push(current);
+        parts.push(part);
+        out.push((current, parts));
     }
     out
 }
@@ -143,7 +176,7 @@ mod tests {
         let q = parse(r#"Drache  "Castle Tower" ext:3MF typ:stl tag:Pirat ext:xyz"#);
         assert_eq!(q.terms, ["drache", "castle tower", "ext:xyz"]);
         assert_eq!(q.kinds, [Kind::ThreeMf, Kind::Stl]);
-        assert_eq!(q.tags, ["pirat"]);
+        assert_eq!(q.tags, [["pirat"]]);
         assert!(parse("   ").is_empty());
         assert_eq!(parse("größe").terms, ["größe"]);
     }
@@ -155,6 +188,25 @@ mod tests {
         assert_eq!(q.marks, [Mark::Favorite, Mark::Unprinted]);
         assert_eq!(q.terms, ["is:kaputt"], "unknown marks stay words");
         assert!(!parse("is:printed").is_empty());
+    }
+
+    #[test]
+    fn a_comma_between_tags_makes_one_of_them_enough() {
+        let q = parse(r#"tag:Garten,Werkstatt tag:deko tag:"Castle Tower",Burg tag:"a,b" tag:x,,y, tag:, drache,ork"#);
+        let groups: Vec<Vec<&str>> =
+            vec![vec!["garten", "werkstatt"], vec!["deko"], vec!["castle tower", "burg"], vec!["a,b"], vec!["x", "y"]];
+        assert_eq!(q.tags, groups);
+        assert_eq!(q.terms, ["tag:,", "drache,ork"], "only commas, and commas in words, stay as they were");
+        assert_eq!(parse(r#""castle, tower""#).terms, ["castle, tower"]);
+    }
+
+    #[test]
+    fn tag_searches_read_back_as_they_were_meant() {
+        let tags = ["Garten".to_owned(), "to print".to_owned(), "a,b".to_owned()];
+        assert_eq!(tag_search(&tags, false), r#"tag:Garten tag:"to print" tag:"a,b""#);
+        assert_eq!(tag_search(&tags, true), r#"tag:Garten,"to print","a,b""#);
+        assert_eq!(parse(&tag_search(&tags, false)).tags, [["garten"], ["to print"], ["a,b"]]);
+        assert_eq!(parse(&tag_search(&tags, true)).tags, [["garten", "to print", "a,b"]]);
     }
 
     #[test]

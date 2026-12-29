@@ -282,6 +282,7 @@ und tippen. Die Treffer kommen aus allen Bibliotheksordnern zugleich.
 | `ext:3mf` (auch `type:` / `typ:`) | nur 3MF-Dateien; funktioniert mit `stl`, `step`, `obj`, `ply`, `glb`, `zip`, `pdf`, `png` … |
 | `tag:bemalt` | nur Dateien mit diesem Tag |
 | `tag:"zu drucken"` | Tags mit Leerzeichen |
+| `tag:garten,werkstatt` | Dateien mit mindestens einem dieser Tags (mehrere `tag:` müssen alle passen: `tag:garten,werkstatt tag:bemalt`) |
 | `is:favorit` | Favoriten (auch `is:fav`, `is:favoriten`) |
 | `is:gedruckt`, `is:ungedruckt`, `is:fehlgeschlagen` | mindestens einmal gedruckt, nie gedruckt (nur Modelle und G-code), letzter Druck fehlgeschlagen; auch englisch `is:printed` … |
 | `passt:"Kobra S1"` (auch `fits:`) | passt auf diesen Drucker (G-code: für ihn gesliced) |
@@ -295,7 +296,9 @@ Rechtsklick auf einen Treffer → *Im Ordner anzeigen* springt in den Ordner der
 
 Der Abschnitt **TAGS** in der Seitenleiste listet alle Tags mit ihrer Anzahl, gruppiert nach
 Themen, Druck-Eigenschaften, Zustand und Herkunft und deinen eigenen. Ein Klick sucht danach;
-Strg+Klick nimmt den Tag zu den gesuchten dazu oder wieder heraus. *Als Sammlung speichern* über
+Strg+Klick nimmt den Tag zu den gesuchten dazu oder wieder heraus. Sind zwei oder mehr Tags
+gesucht, steht über der Liste ein Schalter *alle · einer davon*: Er entscheidet, ob eine Datei jeden
+dieser Tags braucht oder einer reicht. *Als Sammlung speichern* über
 den Treffern hebt eine Suche als Sammlung auf, die immer aktuell bleibt.
 
 **Ordner neu einlesen:** Normalerweise folgt der Index jeder Änderung von selbst. Falls doch

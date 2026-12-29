@@ -333,7 +333,7 @@ pub fn describe_filter(f: &ModelFilter) -> String {
         parts.push(format!("tag:{t}"));
     }
     if !f.tags_any.is_empty() {
-        parts.push(format!("tag:{}", f.tags_any.join("|")));
+        parts.push(crate::query::tag_search(&f.tags_any, true));
     }
     for t in &f.tags_none {
         parts.push(format!("-tag:{t}"));
@@ -501,6 +501,7 @@ mod tests {
         assert_eq!((steps[2].tags_all.len(), steps[2].tags_any.len()), (0, 2));
         assert!(steps.iter().all(|s| s.max_print_minutes == Some(60)), "limits stay");
         assert_eq!(describe_filter(&f), "\"rose\" tag:Garten tag:Deko ≤ 60 min");
+        assert!(describe_filter(&steps[2]).contains("tag:Garten,Deko"), "one of them, as the search writes it");
     }
 
     #[test]
