@@ -324,6 +324,12 @@ fn number_in_field(ui: &mut Ui, drag: egui::DragValue<'_>, width: f32, enabled: 
     let editing = ui.memory(|m| m.has_focus(inner.next_auto_id()));
     let r = inner.add_enabled(enabled, drag.min_size(vec2(if editing { width } else { 0.0 }, height)));
     if enabled && back.clicked() {
+        // Selected whole, as egui does for a click on the number: what is typed replaces it. (The
+        // selection is cut to the text's length when the text is drawn.)
+        let mut text = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(usize::MAX));
+        text.cursor.set_char_range(Some(all));
+        text.store(ui.ctx(), r.id);
         ui.memory_mut(|m| m.request_focus(r.id));
     }
     let state = if !enabled {
@@ -1756,6 +1762,41 @@ mod tests {
         let (events, shapes) = typed(key(egui::Key::Escape));
         assert_eq!(events, [], "Escape drops what was typed");
         assert!(texts(&shapes).iter().any(|(t, ..)| t.starts_with("42")), "{:?}", texts(&shapes));
+    }
+
+    /// A form's number is narrower than its field: a click beside it selects the number as one on
+    /// it does, so what is typed replaces it (it was put behind it once: 5.0 became 5.08). A
+    /// second click, into the text, places the cursor.
+    #[test]
+    fn typing_after_a_click_beside_a_number_replaces_it() {
+        let json = serde_json::json!({"v": 1, "root": {"type": "form", "id": "f", "rows": [
+            {"label": "Kachel", "node": {"type": "number_input", "id": "w", "value": 5.0, "unit": "mm"}}]}});
+        let view: View = serde_json::from_value(json).unwrap();
+        let typed = |beside: f32, clicks: usize| {
+            let steps = |shapes: &Shapes| {
+                let (_, rect, _) = texts(shapes).into_iter().find(|(t, ..)| t.starts_with("5.0")).expect("the number");
+                let at = if beside > 0.0 { rect.right_center() + vec2(beside, 0.0) } else { rect.center() };
+                let mut steps = Vec::new();
+                for _ in 0..clicks {
+                    steps.push(vec![egui::Event::PointerMoved(at), button(at, true)]);
+                    steps.push(vec![button(at, false)]);
+                    // Long enough for the next one not to be a double click.
+                    steps.extend(vec![Vec::new(); 12]);
+                }
+                steps.extend([
+                    vec![egui::Event::Text("8".into())],
+                    vec![key(egui::Key::Enter)],
+                    Vec::new(),
+                    Vec::new(),
+                ]);
+                steps
+            };
+            drive(&view, 400.0, steps).0
+        };
+        let said = |value: f64| [Event::Changed { id: "w".into(), value: json!(value) }];
+        assert_eq!(typed(0.0, 1), said(8.0), "on the number");
+        assert_eq!(typed(150.0, 1), said(8.0), "beside it");
+        assert_eq!(typed(150.0, 2), said(5.08), "a second click places the cursor at the end");
     }
 
     /// The sizes column of a narrow parts table cuts its values short: hovering shows one whole,

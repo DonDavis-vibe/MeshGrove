@@ -581,8 +581,9 @@ impl App {
         let shown = &mut open.shown_meshes;
         let mut draw_mesh = |ui: &mut Ui, args: MeshViewArgs| {
             let size = egui::vec2(ui.available_width(), args.height);
-            crate::plugins::follow_look(meshes, shown, args.id, args.key);
-            let Some(m) = meshes.get_mut(args.key) else {
+            let drawn = shown.drawn(meshes, args.id, args.key);
+            let stands_in = drawn.is_some_and(|key| key != args.key);
+            let Some(m) = drawn.and_then(|key| meshes.get_mut(key)) else {
                 ui.allocate_ui(size, |ui| {
                     ui.centered_and_justified(|ui| crate::ui::loading::mark_sized(ui, 44.0));
                 });
@@ -608,9 +609,12 @@ impl App {
                     .map(|(id, mm)| meshgrove_plugin_api::ui::Event::Changed { id, value: serde_json::json!(mm) }),
             );
             let centre = m.centre;
-            painted.extend(
-                m.viewer.take_paint(busy).into_iter().map(|out| crate::plugin_mesh::to_event(args.id, centre, out)),
-            );
+            let paint = m.viewer.take_paint(busy && !stands_in);
+            // Picks and strokes name triangles of the mesh the plugin shows now: those made on
+            // the one before, while it only stands in, are dropped.
+            if !stands_in {
+                painted.extend(paint.into_iter().map(|out| crate::plugin_mesh::to_event(args.id, centre, out)));
+            }
         };
         let events = plugin_view::show(ui, &view, &mut open.ui, &mut draw_mesh);
         for event in events.into_iter().chain(painted) {
