@@ -51,6 +51,8 @@
   "ui.select_all": "Alles auswählen",
   "ui.show": "Einblenden",
   "ui.undo": "Rückgängig",
+  "ui.view_compass_tip": "Blick aus Richtung {axis}. Ziehen dreht das Modell.",
+  "ui.view_compass_tip_snap": "Blick aus Richtung {axis}. Ziehen dreht das Modell.",
   "ui.viewport_status_clear": "{name} ausschalten",
   "ui.viewport_status_clear_hint": "{name} ausschalten · Esc",
   "ui.viewport_status_key": "Legende für {name} anzeigen",

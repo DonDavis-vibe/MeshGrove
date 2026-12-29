@@ -10,7 +10,7 @@ use meshgrove_core::changes::ChangeInfo;
 use meshgrove_core::checks::MeshChecks;
 use meshgrove_core::config::{
     Config, DisplayUnits, DoubleClick, DuplicatesKeep, GalleryView, ImportAtStart, ModelUnits, PrintFilter, SortKey,
-    TILE_SIZE, TileTags,
+    TILE_SIZE, TileTags, ViewerOptions,
 };
 use meshgrove_core::db::Library;
 use meshgrove_core::listing::{self, Entry};
@@ -722,6 +722,7 @@ impl App {
             render_state: rs,
             renderer: &self.renderer,
             printers: &self.printers,
+            viewer: &self.config.viewer,
             space: self.space.as_ref(),
             free_orbit: self.config.free_orbit,
             slicers: SlicerList { names: &self.programs.slicer_names, default: self.programs.default_slicer },
@@ -747,7 +748,19 @@ impl App {
                         self.open_model_window(entry);
                     }
                 }
+                WindowAction::ViewerOptions(options) => self.set_viewer_options(options),
             }
+        }
+    }
+
+    /// What the viewers show besides the model, as the user changed it in one of them: all
+    /// follow from the next frame on.
+    fn set_viewer_options(&mut self, options: ViewerOptions) {
+        if self.config.viewer != options {
+            self.config.viewer = options;
+            self.save_config();
+            self.viewer.follow_options(&self.printers, &self.config.viewer);
+            self.preview_viewer.follow_options(&self.printers, &self.config.viewer);
         }
     }
 
@@ -2246,6 +2259,8 @@ impl App {
     fn poll_spacemouse(&mut self, ctx: &egui::Context) {
         self.viewer.set_free_orbit(self.config.free_orbit);
         self.preview_viewer.set_free_orbit(self.config.free_orbit);
+        self.viewer.follow_options(&self.printers, &self.config.viewer);
+        self.preview_viewer.follow_options(&self.printers, &self.config.viewer);
         self.space = None;
         self.mouse_state = self.spacemouse.snapshot();
         let presses = self.spacemouse.take_presses();
@@ -2452,6 +2467,18 @@ impl App {
                 self.preview_open = false;
             } else {
                 self.open_preview();
+            }
+        }
+        if !typing {
+            // The standard views as in the slicers (0–6) and the print bed (B), in the viewer in
+            // front: the large preview if it is open, else the one in the preview pane.
+            if let Some(index) = ctx.input_mut(crate::ui::viewer::pressed_view) {
+                let viewer = if self.preview_open { &mut self.preview_viewer } else { &mut self.viewer };
+                viewer.show_preset(index);
+            }
+            if ctx.input_mut(crate::ui::viewer::pressed_bed) {
+                let options = ViewerOptions { bed: !self.config.viewer.bed, ..self.config.viewer.clone() };
+                self.set_viewer_options(options);
             }
         }
         if !typing && pressed(Modifiers::NONE, Key::Delete) {
@@ -3869,6 +3896,10 @@ impl eframe::App for App {
         });
 
         self.preview_overlay(&ctx, &rs);
+        // What the user changed in a viewer's menus goes to the settings, for all of them.
+        if let Some(options) = self.viewer.take_options().or_else(|| self.preview_viewer.take_options()) {
+            self.set_viewer_options(options);
+        }
 
         let info = AppInfo {
             gpu: &self.gpu_name,

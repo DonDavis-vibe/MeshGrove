@@ -180,6 +180,8 @@ Schließen-Kreuz schließt es.
 | Verschieben | Mit rechter oder mittlerer Taste ziehen |
 | Zoomen | Mausrad |
 | Ansicht zurücksetzen | Doppelklick |
+| Standardansichten | Tasten 0–6 (auch auf dem Ziffernblock), wie in den Slicern: 0 schräg, 1 oben, 2 unten, 3 vorne, 4 hinten, 5 links, 6 rechts |
+| Druckbett an oder aus | Taste B |
 
 Die Kamera dreht sich immer um die Mitte des Modells und hält dabei denselben Abstand. Das
 Modell springt oder zoomt also nicht, während du es drehst.
@@ -191,7 +193,24 @@ dem ganzen Modell.
 Die Knöpfe über der Ansicht:
 
 - **🎥 Ansicht:** springt zu einer Standardansicht: schräg (Standard), vorne, hinten, links,
-  rechts, oben, unten.
+  rechts, oben, unten; jede Zeile nennt ihre Taste. Darunter drei Schalter, die Meshgrove sich
+  merkt:
+  - **Druckbett** (B): das Bett eines deiner Drucker unter dem Modell, im echten Maßstab, mit
+    einem Gitter aus 10-mm-Linien, alle 50 mm kräftiger, von der Bettecke aus gezählt wie in den
+    Slicern. Das Modell steht mittig darauf, und die Kamera zeigt das ganze Bett; mit dem Mausrad
+    zoomst du heran. Meshgrove nimmt den ersten Drucker, auf den das Modell passt (den
+    Hauptdrucker zuerst). Passt es nur gedreht, liegt das Bett um diesen Winkel gedreht darunter;
+    ist es zu groß, ist die Kante rot, über die es hinausragt. Der Knopf unten links nennt den
+    Drucker (*🖨 Anycubic Kobra S1 ↻ 41° ▾*) und wechselt zu einem anderen oder zurück zu
+    *Automatisch*.
+  - **Bauraum:** der Bauraum des Druckers als blasser Kasten über dem Bett, rot, wo das Modell
+    hinausragt.
+  - **Kompass:** ein Achsen-Kompass oben rechts in größeren Ansichten (X rot, Y grün, Z blau):
+    Ein Klick auf eine Achse zeigt das Modell von dieser Seite, das Haus die Schrägansicht;
+    Ziehen darauf dreht das Modell wie überall in der Ansicht.
+
+  Bett, Bauraum und Kompass gibt es im Vorschau-Bereich, in der großen Vorschau (Leertaste) und
+  in den Modellfenstern. Der Bild-Export bleibt beim Modell allein.
 - **📏 Messen:** Einen Punkt auf dem Modell anklicken, dann einen zweiten. Meshgrove zeigt den
   Abstand in Millimetern und die Differenz in X, Y und Z, zum Beispiel `47,2 mm (ΔX 3,1 ·
   ΔY 5,4 · ΔZ 46,8)`. Ein dritter Klick beginnt eine neue Messung. Ein erneuter Klick auf
@@ -432,6 +451,9 @@ eingerichtet ist: den gewählten, deine eigenen Profile und die im Einrichtungs-
 gewählten Modelle, auch wenn sie von Systemprofilen erben. Weitere fügst du mit ＋ hinzu, du kannst
 sie bearbeiten, entfernen oder einen von Hand eintragen (Name, Bauraum, Düse, Materialien). Der ●
 markiert den Hauptdrucker, der zuerst genannt wird.
+
+Im 3D-Viewer zeigt *🎥 Ansicht → Druckbett* (oder die Taste B) das Bett eines Druckers im echten
+Maßstab unter dem Modell (siehe [Der 3D-Viewer und seine Werkzeuge](#der-3d-viewer-und-seine-werkzeuge)).
 
 G-code zeigt den Drucker, für den er gesliced wurde; ein ⚠ erscheint nur, wenn das keiner deiner
 Drucker ist. In der Suche findet `passt:"Kobra S1"` (auch `fits:`), was auf diesen Drucker passt,
@@ -873,6 +895,8 @@ Strg heißt auf macOS ⌘ Cmd.
 | Esc (im Modell-Fenster) | Fenster schließen |
 | ←, → (im Modell-Fenster) | Das vorige, das nächste Modell des Ordners |
 | W (im Modell-Fenster) | Drahtgitter an oder aus |
+| 0–6 (im 3D-Viewer, in der großen Vorschau und im Modell-Fenster) | Standardansichten wie in den Slicern: 0 schräg, 1 oben, 2 unten, 3 vorne, 4 hinten, 5 links, 6 rechts |
+| B (im 3D-Viewer, in der großen Vorschau und im Modell-Fenster) | Druckbett an oder aus |
 | Rücktaste, Alt+↑ | Übergeordneter Ordner |
 | Alt+←, Alt+→, Maustasten 4 / 5 | Zurück, vor |
 | Leertaste | Große Vorschau des gewählten Modells (Esc oder Leertaste schließt sie; ☰ zeigt ihre Werkzeuge) |

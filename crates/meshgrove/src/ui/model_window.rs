@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use egui::{Key, RichText, Ui, ViewportBuilder, ViewportCommand, ViewportId};
-use meshgrove_core::config::PreviewQuality;
+use meshgrove_core::config::{PreviewQuality, ViewerOptions};
 use meshgrove_core::listing::{self, Entry};
 use meshgrove_core::lists::PrintResult;
 use meshgrove_core::printer::Printer;
@@ -34,6 +34,9 @@ pub enum WindowAction {
     /// Show these models in windows of their own (dropped on a window along with the one it
     /// shows now).
     Open(Vec<PathBuf>),
+    /// The user changed what the viewer shows besides the model (the bed, the compass): for the
+    /// settings.
+    ViewerOptions(ViewerOptions),
 }
 
 /// How long a notice stands in place of the mouse hints.
@@ -47,6 +50,8 @@ pub struct WindowContext<'a> {
     pub render_state: &'a egui_wgpu::RenderState,
     pub renderer: &'a Renderer,
     pub printers: &'a [Printer],
+    /// What the viewers show besides the model: the bed, the compass.
+    pub viewer: &'a ViewerOptions,
     /// What the 3D mouse did this frame; the window that has the focus follows it.
     pub space: Option<&'a SpaceInput>,
     /// Free orbit in the viewer.
@@ -158,6 +163,7 @@ impl ModelWindow {
         self.update_model(ctx, cx.meshes);
         self.viewer.set_quality(cx.quality);
         self.viewer.set_free_orbit(cx.free_orbit);
+        self.viewer.follow_options(cx.printers, cx.viewer);
     }
 
     /// What the window holds, in a window of its own or in the program's: Meshgrove's title bar
@@ -190,6 +196,13 @@ impl ModelWindow {
             if pressed(Key::W) {
                 self.viewer.toggle_wireframe();
             }
+            // The standard views as in the slicers (0–6), the print bed (B).
+            if let Some(index) = ui.input_mut(crate::ui::viewer::pressed_view) {
+                self.viewer.show_preset(index);
+            }
+            if ui.input_mut(crate::ui::viewer::pressed_bed) {
+                self.viewer.toggle_bed();
+            }
         }
         let name = self.name();
         if cx.own_title_bar {
@@ -203,6 +216,9 @@ impl ModelWindow {
         }
         // Widget ids must not collide with the main window's or other model windows'.
         ui.push_id(self.id, |ui| self.contents(ui, &name, cx, actions));
+        if let Some(options) = self.viewer.take_options() {
+            actions.push(WindowAction::ViewerOptions(options));
+        }
         if hovering {
             // Where the file held over the window lands.
             let accent = super::appearance::tokens().accent;

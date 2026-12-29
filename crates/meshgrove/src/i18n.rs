@@ -117,6 +117,17 @@ pub fn length_value(mm: f32) -> String {
     length_number(config::display_units(), mm)
 }
 
+/// A build volume in few signs, for the end of a menu row: "180×180×180" (whole millimetres) /
+/// "7,1×7,1×7,1" (inches).
+pub fn compact_size(size: [f32; 3]) -> String {
+    let units = config::display_units();
+    let number = |mm: f32| match units {
+        config::DisplayUnits::Metric => format!("{mm:.0}"),
+        config::DisplayUnits::Imperial => fixed(units.from_mm(mm), 1),
+    };
+    size.map(number).join("×")
+}
+
 /// Like [`length`] for small values such as layer heights and nozzles, without trailing zeros:
 /// "0,2 mm" / "0,008 in".
 pub fn short_length(mm: f32) -> String {

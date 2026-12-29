@@ -167,6 +167,8 @@ facts and buttons to open it in the slicer or the mesh editor. Esc or the close 
 | Move (pan) | Drag with the right or middle button |
 | Zoom | Mouse wheel |
 | Reset the view | Double-click |
+| Standard views | Keys 0–6 (also on the number pad), as in the slicers: 0 angled, 1 top, 2 bottom, 3 front, 4 back, 5 left, 6 right |
+| Print bed on or off | Key B |
 
 The camera always turns around the centre of the model at a fixed distance, so the model never
 jumps or zooms while you turn it.
@@ -177,7 +179,22 @@ and zoom it meanwhile; measuring, the picture and the facts come with the whole 
 The buttons above the view:
 
 - **🎥 View** — jump to a standard view: angled (default), front, back, left, right, top,
-  bottom.
+  bottom; each row names its key. Below them three switches, which Meshgrove remembers:
+  - **Print bed** (B) — the bed of one of your printers under the model, at true scale: a grid
+    of 10 mm lines, every 50 mm a stronger one, counted from the bed's corner as in the slicers.
+    The model stands on it, centred, and the camera shows the whole bed; zoom in with the wheel.
+    Meshgrove takes the first printer the model fits on (the main printer first); if it only
+    fits turned, the bed lies turned under it by that angle, and if it is too big, the edge it
+    sticks out over is red. The button in the bottom left corner names the printer
+    (*🖨 Anycubic Kobra S1 ↻ 41° ▾*) and switches to another one, or back to *Automatic*.
+  - **Build volume** — the printer's build volume as a faint box over the bed, red where the
+    model comes through.
+  - **Compass** — an axis compass in the top right corner of larger views (X red, Y green, Z
+    blue): click an axis to look from its side, the house for the angled view; dragging on it
+    turns the model like anywhere in the view.
+
+  The bed, the build volume and the compass show in the preview pane, the large preview (Space)
+  and the model windows. The picture export keeps to the model alone.
 - **📏 Measure** — click a point on the model, then a second one. Meshgrove shows the
   distance in millimetres and the difference along X, Y and Z (for example `47.2 mm (ΔX 3.1 ·
   ΔY 5.4 · ΔZ 46.8)`). A third click starts a new measurement. Click *Measure* again to leave
@@ -404,6 +421,9 @@ up in **Anycubic Slicer Next**, **OrcaSlicer**, **Bambu Studio** and **PrusaSlic
 selected one, your own profiles and the models picked in their setup wizards, following
 profiles that inherit from system profiles. Add more with ＋, edit or remove them, or enter one
 by hand (name, build volume, nozzle, materials). The ● marks the main printer, named first.
+
+In the 3D viewer, *🎥 View → Print bed* (or the B key) shows a printer's bed under the model at
+true scale (see [The 3D viewer and its tools](#the-3d-viewer-and-its-tools)).
 
 G-code shows the printer it was sliced for; a ⚠ appears only when that is none of your
 printers. In the search, `passt:"Kobra S1"` (also `fits:`) finds what fits on that printer and
@@ -815,6 +835,8 @@ Ctrl means ⌘ Cmd on macOS.
 | Esc (in a model window) | Close the window |
 | ←, → (in a model window) | The previous, the next model of the folder |
 | W (in a model window) | Wireframe on or off |
+| 0–6 (in the 3D viewer, the large preview and a model window) | Standard views as in the slicers: 0 angled, 1 top, 2 bottom, 3 front, 4 back, 5 left, 6 right |
+| B (in the 3D viewer, the large preview and a model window) | Print bed on or off |
 | Backspace, Alt+↑ | Parent folder |
 | Alt+←, Alt+→, mouse buttons 4 / 5 | Back, forward |
 | Space | Large preview of the selected model (Esc or Space closes it; ☰ shows its tools) |

@@ -259,6 +259,28 @@ pub enum PreviewQuality {
     Studio,
 }
 
+/// What the 3D views of model files show besides the model (the side pane, the large preview,
+/// the model windows; not the views of plugins).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewerOptions {
+    /// A printer's bed under the model, at true scale.
+    pub bed: bool,
+    /// The printer whose bed shows; `None`: the first the model fits on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bed_printer: Option<String>,
+    /// The printer's build volume as a faint box over the bed.
+    pub build_volume: bool,
+    /// The view compass in the corner: a click on an axis looks from there.
+    pub compass: bool,
+}
+
+impl Default for ViewerOptions {
+    fn default() -> Self {
+        ViewerOptions { bed: false, bed_printer: None, build_volume: false, compass: true }
+    }
+}
+
 /// Who draws the main window's title bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -866,6 +888,8 @@ pub struct Config {
     /// The large preview shows the file name, the viewer's tools and the hints; otherwise just
     /// the model and a button to show them.
     pub preview_controls: bool,
+    /// The print bed and the compass of the 3D views.
+    pub viewer: ViewerOptions,
     /// What a double-click (or Enter) on a model does.
     pub double_click: DoubleClick,
     /// A model both packed and extracted: which copy the duplicate finder keeps.
@@ -1335,6 +1359,7 @@ impl Default for Config {
             filament: Filament::Pla,
             preview_quality: PreviewQuality::High,
             preview_controls: false,
+            viewer: ViewerOptions::default(),
             double_click: DoubleClick::Window,
             duplicates_keep: DuplicatesKeep::Extracted,
             folder_previews: FolderPreviews::default(),
@@ -1489,6 +1514,18 @@ mod tests {
         assert_eq!(back, config);
         let old: Config = toml::from_str("tile_size = 120.0\n").unwrap();
         assert_eq!((old.gallery_view, old.list_columns), (GalleryView::Grid, ListColumns::default()));
+    }
+
+    #[test]
+    fn the_viewer_options_start_without_a_bed_and_survive_a_save() {
+        let old: Config = toml::from_str("tile_size = 120.0\n").unwrap();
+        assert_eq!(old.viewer, ViewerOptions { bed: false, bed_printer: None, build_volume: false, compass: true });
+        let mut config = Config::default();
+        config.viewer = ViewerOptions { bed: true, bed_printer: Some("Bambu Lab A1 mini".into()), ..config.viewer };
+        let text = toml::to_string(&config).unwrap();
+        assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
+        let partial: Config = toml::from_str("[viewer]\nbed = true\n").unwrap();
+        assert!(partial.viewer.bed && partial.viewer.compass && partial.viewer.bed_printer.is_none());
     }
 
     #[test]

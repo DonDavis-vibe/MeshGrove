@@ -1,6 +1,7 @@
 #[cfg(feature = "plugins")]
 pub mod appearance;
 pub mod background;
+pub mod bed;
 pub mod canvas;
 pub mod chat;
 pub mod chat_input;

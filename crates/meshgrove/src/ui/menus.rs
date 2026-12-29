@@ -90,6 +90,41 @@ pub fn item(ui: &mut Ui, icon: &str, label: &str) -> bool {
     item_if(ui, icon, label, true, "", false)
 }
 
+/// [`item`] with the key that does the same at the row's end.
+pub fn item_key(ui: &mut Ui, icon: &str, label: &str, key: &str) -> bool {
+    let clicked = MenuItem { shortcut: key, ..MenuItem::new(label, label, icon) }.show(ui).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// A switch with the key that does the same at the row's end (`""`: none); the tick stands in
+/// the icon's place. Its response is `changed` when the user switched it.
+pub fn check_key(ui: &mut Ui, label: &str, key: &str, value: &mut bool) -> Response {
+    let mut response = MenuItem { checked: Some(*value), shortcut: key, ..MenuItem::new(label, label, "") }.show(ui);
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response
+}
+
+/// [`choice`] with a short note at the row's end where a key would stand, such as a printer's
+/// build volume. The tick stands in the icon's place.
+pub fn choice_noted<T: PartialEq>(ui: &mut Ui, value: &mut T, option: T, label: &str, note: &str) -> bool {
+    let chosen = *value == option;
+    if !(MenuItem { checked: Some(chosen), shortcut: note, ..MenuItem::new(label, label, "") }.show(ui).clicked()) {
+        return false;
+    }
+    ui.close();
+    if chosen {
+        return false;
+    }
+    *value = option;
+    true
+}
+
 /// [`item`] for opening something with the program shown as `program`: the row carries the
 /// program's own icon where it brings one (and the settings want them), else `icon`.
 pub fn item_program(ui: &mut Ui, program: &str, icon: &str, label: &str) -> bool {

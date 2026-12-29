@@ -1,8 +1,9 @@
 //! A start with model files alone (the launcher "Meshgrove Viewer", or the settings' choice for
 //! models opened from a file manager): each model in a window of its own, the first of them in
 //! the program's, and no main window. Nothing of the library runs here (no index, no scan, no
-//! thumbnails, no plugins, no AI, no update check) and no settings are written: a main window
-//! that is open beside it is left alone.
+//! thumbnails, no plugins, no AI, no update check) and no settings are written but what the
+//! viewers show besides the model (the bed, the compass), read anew and written alone: a main
+//! window that is open beside it is left alone.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,7 +11,7 @@ use std::process::Command;
 use anyhow::Context as _;
 use crossbeam_channel::{Receiver, TryRecvError};
 use egui::{Ui, ViewportCommand};
-use meshgrove_core::config::Config;
+use meshgrove_core::config::{Config, ViewerOptions};
 use meshgrove_core::listing::{self, Entry};
 use meshgrove_core::printer::Printer;
 use meshgrove_render::Renderer;
@@ -136,8 +137,10 @@ impl ViewerApp {
             }
             Search::Due => ctx.request_repaint(),
             Search::Running(found) => match found.try_recv() {
-                Ok(config) => {
+                Ok(mut config) => {
                     (self.programs, self.printers) = (Programs::of(&config), startup::printers(&config));
+                    // What the user switched in a viewer meanwhile stays.
+                    config.viewer = std::mem::take(&mut self.config.viewer);
                     (self.config, self.search) = (config, Search::Over);
                     startup::mark("printers and programs found");
                 }
@@ -165,7 +168,31 @@ impl ViewerApp {
                 .map(|e| t!("toast.slicer_failed", name = "Meshgrove", error = e.to_string()).into_owned()),
             // Prints are logged in the library's index, which is not open here (`can_log_prints`).
             WindowAction::Print(..) => None,
+            WindowAction::ViewerOptions(options) => {
+                remember_viewer_options(&options);
+                self.config.viewer = options;
+                None
+            }
         }
+    }
+}
+
+/// Writes what the viewers show besides the model into the settings, leaving the rest of the
+/// file as it is now (a main window may have changed it meanwhile). Not from a test run.
+fn remember_viewer_options(options: &ViewerOptions) {
+    if crate::screenshot::leaves_settings_alone() {
+        return;
+    }
+    match Config::load() {
+        Ok(mut config) if config.viewer != *options => {
+            config.viewer = options.clone();
+            if let Err(e) = config.save() {
+                log::warn!("could not save settings: {e}");
+            }
+        }
+        Ok(_) => {}
+        // A broken file is the main window's to report; it is not written over.
+        Err(e) => log::warn!("settings not read, the viewer's options are not kept: {e}"),
     }
 }
 
@@ -193,6 +220,7 @@ impl eframe::App for ViewerApp {
             render_state: &rs,
             renderer: &self.renderer,
             printers: &self.printers,
+            viewer: &self.config.viewer,
             space: space.as_ref(),
             free_orbit: self.config.free_orbit,
             slicers: SlicerList { names: &programs.slicer_names, default: programs.default_slicer },
