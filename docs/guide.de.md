@@ -719,9 +719,9 @@ bei Bedarf mit `--local`) gibt einen aus. Beim AppImage lautet der Befehl `Meshg
 ### Plugins (freiwillig)
 
 Plugins erweitern Meshgrove um Werkzeuge, zum Beispiel Bingrove, einen Generator für
-Gridfinity-Schubladeneinsätze, und Texgrove, das Texturen als echte Geometrie auf Modelle legt.
-Ein Plugin ist eine einzige `.wasm`-Datei für alle Systeme und läuft
-abgeschottet. Es darf nichts, bis du es unter *Einstellungen → Plugins* erlaubst, und was es
+Gridfinity-Schubladeneinsätze, Texgrove, das Texturen als echte Geometrie auf Modelle legt, und
+Shadowgrove, das Lampen baut, die ein Bild als Schatten werfen. Ein Plugin ist eine einzige
+`.wasm`-Datei für alle Systeme und läuft abgeschottet. Es darf nichts, bis du es unter *Einstellungen → Plugins* erlaubst, und was es
 erzeugt, kommt als eine Änderung, die sich rückgängig machen lässt. Installieren, Rechte und
 Plugins schreiben: [docs/plugins.md](plugins.md) (englisch).
 
